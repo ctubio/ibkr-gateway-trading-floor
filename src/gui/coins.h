@@ -335,46 +335,51 @@ static void UpdateMarketClock(HWND hWnd) {
                      time_of_day.minutes().count() * 60 + 
                      time_of_day.seconds().count();
 
-    // Define NY Market Boundaries in seconds from Midnight
-    const int T_PREMARKET = 4 * 3600;                     // 04:00 ET
-    const int T_OPEN_IMBAL = 9 * 3600;                    // 09:00 ET (20m before 09:20)
-    const int T_OPEN_BELL = 9 * 3600 + 20 * 60;           // 09:20 ET (10m before 09:30)
-    //meh const int T_OPEN_BELL = 8 * 3600 + 30 * 60;          // 08:30 ET (60m before 09:30)
-    const int T_OPEN = 9 * 3600 + 30 * 60;                // 09:30 ET
+    // Define NY Market Boundaries in seconds from Midnight (23x5 schedule, from Dec 6 2026)
+    const int DAY = 24 * 3600;
+    const int T_IMBAL_OPEN  = 9 * 3600;                   // 09:00 ET
+    const int T_OPEN_BELL   = 9 * 3600 + 20 * 60;         // 09:20 ET (10m before 09:30)
+    const int T_OPEN        = 9 * 3600 + 30 * 60;         // 09:30 ET
     const int T_CLOSE_IMBAL = 15 * 3600 + 30 * 60;        // 15:30 ET (20m before 15:50)
-    const int T_CLOSE_BELL = 15 * 3600 + 50 * 60;         // 15:50 ET (10m before 16:00)
-    //mehconst int T_CLOSE_BELL = 15 * 3600 + 00 * 60;        // 15:00 ET (60m before 16:00)
-    const int T_CLOSE = 16 * 3600;                        // 16:00 ET
-    const int T_AFTERHOURS_END = 20 * 3600;               // 20:00 ET
-    const int T_SUNDAY_OPEN = 20 * 3600;                  // 20:00 ET (Sunday 8:00 PM)
+    const int T_CLOSE_BELL  = 15 * 3600 + 50 * 60;         // 15:50 ET (10m before 16:00)
+    const int T_CLOSE       = 16 * 3600;                  // 16:00 ET
+    const int T_EARLY       = 20 * 3600;                  // 20:00 ET: regular exchanges pause, EARLY (ATS-only) session starts
+    const int T_PREMARKET   = 21 * 3600;                  // 21:00 ET: exchanges reopen, pre-market for the next day
+    const int T_SUNDAY_EARLY = 18 * 3600;                 // Sunday 18:00 ET: EARLY session opens the week
     
     std::string phase;
     int target_secs = 0;
 
-    // 1. Handle Weekend / Market Closed State (Targeting Sunday 20:00 ET)
-    if (wd == std::chrono::Friday && total_secs >= T_AFTERHOURS_END) {
-        phase = "Market Closed"; 
-        target_secs = (2 * 24 * 3600) + T_SUNDAY_OPEN; // Fri to Sun 20:00
+    // 1. Weekend / market closed (Fri 20:00 ET -> Sun 18:00 ET)
+    if (wd == std::chrono::Friday && total_secs >= T_EARLY) {
+        phase = "Market Closed";
+        target_secs = (2 * DAY) + T_SUNDAY_EARLY;      // Fri -> Sun 18:00
         coinsState.clockColor = COINS_CLR_GRAY;
     } else if (wd == std::chrono::Saturday) {
-        phase = "Market Closed"; 
-        target_secs = (1 * 24 * 3600) + T_SUNDAY_OPEN; // Sat to Sun 20:00
+        phase = "Market Closed";
+        target_secs = DAY + T_SUNDAY_EARLY;            // Sat -> Sun 18:00
         coinsState.clockColor = COINS_CLR_GRAY;
-    } else if (wd == std::chrono::Sunday && total_secs < T_SUNDAY_OPEN) {
-        phase = "Market Closed"; 
-        target_secs = T_SUNDAY_OPEN;                   // Sunday morning/afternoon to Sun 20:00
-        coinsState.clockColor = COINS_CLR_GRAY;
-    } else if (wd == std::chrono::Sunday && total_secs >= T_SUNDAY_OPEN) {
-        phase = "OVERNIGHT"; 
-        target_secs = (1 * 24 * 3600) + T_PREMARKET;   // Market is OPEN! Counting to Mon 04:00 AM
-        coinsState.clockColor = COINS_CLR_GRAY;
-    } 
-    // 2. Standard Weekday State Machine (Monday - Friday)
-    else {
-        if (total_secs < T_PREMARKET) {
-            phase = "OVERNIGHT"; target_secs = T_PREMARKET;
+    }
+    // 2. Sunday: opens with the EARLY session at 18:00, exchanges at 21:00
+    else if (wd == std::chrono::Sunday) {
+        if (total_secs < T_SUNDAY_EARLY) {
+            phase = "Market Closed";
+            target_secs = T_SUNDAY_EARLY;
             coinsState.clockColor = COINS_CLR_GRAY;
-        } else if (total_secs < T_OPEN_IMBAL) {
+        } else if (total_secs < T_PREMARKET) {
+            phase = "EARLY";
+            target_secs = T_PREMARKET;
+            coinsState.clockColor = COINS_CLR_GRAY;
+        } else {
+            phase = "Pre-Market";
+            target_secs = DAY + T_OPEN;                // counting to Mon 09:30
+            coinsState.clockColor = COINS_CLR_ORANGE;
+        }
+    }
+    // 3. Standard weekday state machine (Monday - Friday before 20:00)
+    else {
+        if (total_secs < T_IMBAL_OPEN) {
+            // Pre-market now runs from 21:00 the previous evening
             phase = "Pre-Market"; target_secs = T_OPEN;
             coinsState.clockColor = COINS_CLR_ORANGE;
         } else if (total_secs < T_OPEN_BELL) {
@@ -392,12 +397,17 @@ static void UpdateMarketClock(HWND hWnd) {
         } else if (total_secs < T_CLOSE) {
             phase = "Closing Bell"; target_secs = T_CLOSE;
             coinsState.clockColor = COINS_CLR_BLUE;
-        } else if (total_secs < T_AFTERHOURS_END) {
-            phase = "After-Hours"; target_secs = T_AFTERHOURS_END;
+        } else if (total_secs < T_EARLY) {
+            phase = "After-Hours"; target_secs = T_EARLY;
             coinsState.clockColor = COINS_CLR_ORANGE;
-        } else {
-            phase = "OVERNIGHT"; target_secs = T_PREMARKET + (24 * 3600); // Tomorrow's 04:00 AM
+        } else if (total_secs < T_PREMARKET) {
+            // 20:00-21:00: exchanges paused, only IBEOS / Blue Ocean trade
+            phase = "EARLY"; target_secs = T_PREMARKET;
             coinsState.clockColor = COINS_CLR_GRAY;
+        } else {
+            // 21:00 onwards (Mon-Thu): pre-market for tomorrow
+            phase = "Pre-Market"; target_secs = DAY + T_OPEN;
+            coinsState.clockColor = COINS_CLR_ORANGE;
         }
     }
 
