@@ -31,8 +31,7 @@ struct CoreState {
         int reqIdMarketDataL2 = 0;
         int l2Retries = 0;
         int reqIdPnLSingle = 0;
-        // SMART and OVERNIGHT tick-by-tick subscriptions for open Market windows.
-        int reqIdTicksOvernight = 0;
+        // SMART tick-by-tick subscription for open Market windows.
         int reqIdTicksSmart = 0;
         int l1Holders = 0;
         bool l2Holder = false;
