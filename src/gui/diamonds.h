@@ -1802,9 +1802,9 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         if (cacheRow.halted || last <= 0.0 || prevClose <= 0.0) {
                             quoteColor = COINS_CLR_GRAY;
                         } else {
-                            if (last > prevClose) cd->clrText = COINS_CLR_GREEN;
-                            else if (last < prevClose) cd->clrText = COINS_CLR_RED;
-                            else cd->clrText = ThemeText();
+                            if (last > prevClose) quoteColor = COINS_CLR_GREEN;
+                            else if (last < prevClose) quoteColor = COINS_CLR_RED;
+                            else quoteColor = ThemeText();
                         }
                         return TwoLine(cd, cacheRow.askStr.c_str(), quoteColor,
                                        cacheRow.bidStr.c_str(), quoteColor);
