@@ -35,6 +35,7 @@ struct CoreState {
         int reqIdTicksSmart = 0;
         int l1Holders = 0;
         bool l2Holder = false;
+        bool baseHolder = false;
         L1Book L1BookData;
         std::vector<L2Book::Row> askLevels;
         std::vector<L2Book::Row> bidLevels;
