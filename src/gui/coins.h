@@ -72,7 +72,7 @@ struct CoinsState {
     Model::Token positionsToken;
 
     struct NetLiqBaseline {
-        struct Item { double shares = 0.0; double price = 0.0; };
+        struct Item { double shares = 0.0; double price = 0.0; double lastPrice = 0.0; };
         bool valid = false;
         double apiValue = 0.0;
         std::string currency;
@@ -157,8 +157,8 @@ static double Coins_SummaryNumber(const std::map<std::string, std::string>& summ
 
 static double Coins_PositionPrice(int conId) {
     const auto quote = api().quote(conId);
-    if (!quote) return 0.0;
-    return quote->last > 0.0 ? quote->last : quote->prevClose;
+    if (!quote || quote->last <= 0.0) return 0.0;
+    return quote->last;
 }
 
 static double Coins_CalcNetLiquidation(const std::map<std::string, std::string>& summary, double apiValue) {
@@ -181,6 +181,17 @@ static double Coins_CalcNetLiquidation(const std::map<std::string, std::string>&
     }
 
     if (!base.valid || base.apiValue != apiValue || base.currency != currency) {
+        if (base.valid && base.currency == currency) {
+            double delta = base.accum;
+            for (const auto& [conId, item] : base.items) {
+                const double live = Coins_PositionPrice(conId);
+                const double px = live > 0.0 ? live : item.lastPrice;
+                if (px > 0.0) delta += item.shares * (px - item.price);
+            }
+            const double predicted = base.apiValue + delta * rate;
+            LogDebug(std::format("NetLiq calc check: predicted {:.2f} vs API {:.2f} (err {:+.2f})",
+                                 predicted, apiValue, predicted - apiValue));
+        }
         base = CoinsState::NetLiqBaseline{};
         base.valid = true;
         base.apiValue = apiValue;
@@ -196,10 +207,12 @@ static double Coins_CalcNetLiquidation(const std::map<std::string, std::string>&
 
         auto it = base.items.find(conId);
         if (it == base.items.end()) {
-            base.items[conId] = CoinsState::NetLiqBaseline::Item{ pos.shares, now };
+            base.items[conId] = CoinsState::NetLiqBaseline::Item{ pos.shares, now, now };
         } else if (it->second.shares != pos.shares) {
             base.accum += it->second.shares * (now - it->second.price);
-            it->second = CoinsState::NetLiqBaseline::Item{ pos.shares, now };
+            it->second = CoinsState::NetLiqBaseline::Item{ pos.shares, now, now };
+        } else {
+            it->second.lastPrice = now;
         }
     }
 
@@ -207,15 +220,17 @@ static double Coins_CalcNetLiquidation(const std::map<std::string, std::string>&
         auto p = positions->find(it->first);
         const bool held = p != positions->end() && !p->second.isWatchOnly && p->second.shares != 0.0;
         if (held) { ++it; continue; }
-        const double now = Coins_PositionPrice(it->first);
-        if (now > 0.0) base.accum += it->second.shares * (now - it->second.price);
+        const double live = Coins_PositionPrice(it->first);
+        const double px = live > 0.0 ? live : it->second.lastPrice;
+        if (px > 0.0) base.accum += it->second.shares * (px - it->second.price);
         it = base.items.erase(it);
     }
 
     double delta = base.accum;
     for (const auto& [conId, item] : base.items) {
-        const double now = Coins_PositionPrice(conId);
-        if (now > 0.0) delta += item.shares * (now - item.price);
+        const double live = Coins_PositionPrice(conId);
+        const double px = live > 0.0 ? live : item.lastPrice;
+        if (px > 0.0) delta += item.shares * (px - item.price);
     }
     return apiValue + delta * rate;
 }
