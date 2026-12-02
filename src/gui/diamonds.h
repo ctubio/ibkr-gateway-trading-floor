@@ -1,6 +1,6 @@
 #pragma once
 // "Proxima Nova", Verdana, Arial, sans-serif
-static const int windowDiamondsWidth = 910;
+static const int windowDiamondsWidth = 875;
 void StartDiamonds() { StartGenericWindow(DIAMONDS_CLASS_NAME, "Diamonds", L"TWSAPIClientTradingFloor.Diamonds", windowDiamondsWidth, 420); }
 
 #define ID_DIAMONDS_RESULTS_LIST    7001
@@ -315,7 +315,7 @@ static DiamondsWeeklyCloseCache Diamonds_GetWeeklyCloseCache(int conId) {
 struct DiamondCol { const char* header; int width; int fmt; };
 static const DiamondCol diamondCols[] = {
     { "Fake",               0, LVCFMT_RIGHT },
-    { "Value",             70, LVCFMT_RIGHT },
+    { "Value",             60, LVCFMT_RIGHT },
     { "Symbol",            90, LVCFMT_LEFT  },
     { "Position",         110, LVCFMT_RIGHT },
     { "AvgPx",             85, LVCFMT_RIGHT },
@@ -331,7 +331,7 @@ static const DiamondCol diamondCols[] = {
     { "13w",              115, LVCFMT_RIGHT },
     { "26w",              115, LVCFMT_RIGHT },
     { "52w",              115, LVCFMT_RIGHT },
-    { "Unrealized",        85, LVCFMT_RIGHT },
+    { "Unreal",            60, LVCFMT_RIGHT },
     { "Yield %",           90, LVCFMT_RIGHT },
     { "Date",             125, LVCFMT_RIGHT },
     { "Amount",            85, LVCFMT_RIGHT },
@@ -750,7 +750,7 @@ static void Diamonds_UpdatePnLCols(HWND hWnd, int conId) {
         row.textCols[DCOL_DAILYPNL] = std::format("{:+.2f}", pnlSingle.dailyPnL);
 
         row.sortValues[DCOL_UNREALIZED_PL] = pnlSingle.unrealizedPnL;
-        row.textCols[DCOL_UNREALIZED_PL] = std::format("{:+.2f}", pnlSingle.unrealizedPnL);
+        row.textCols[DCOL_UNREALIZED_PL] = std::format("{:+.0f}", pnlSingle.unrealizedPnL);
 
         // Recompute the % column, derived from unrealizedPnL / cost basis,
         // NOT from last price, so it stays valid even when last == 0
@@ -759,7 +759,7 @@ static void Diamonds_UpdatePnLCols(HWND hWnd, int conId) {
         double shares = row.sortValues[DCOL_POSITION];
         double costBasis = avgCost * std::fabs(shares);
         double pct = (costBasis > 0.0) ? pnlSingle.unrealizedPnL / costBasis * 100.0 : 0;
-        row.unrealizedPnLPctStr = std::format("{:.2f}%", pct);
+        row.unrealizedPnLPctStr = std::format("{:.1f}%", pct);
 
         
         row.textCols[DCOL_EXCHANGE] = exchange;
@@ -889,8 +889,8 @@ static void Diamonds_UpdateMarketCols(int conId, const TradingAPI::L1Book& t) {
     double shares = row.sortValues[DCOL_POSITION];
 
     double mktVal = shares * (t.last > 0 ? t.last : t.prevClose);
-    row.pctNetLiq = FormatFixed((NetLiquidation > 0.0 && mktVal != 0.0) ? (mktVal / NetLiquidation * 100.0) : 0.0, 2) + "%";
-    setCol(DCOL_MKTVAL, mktVal, 2, true);
+    row.pctNetLiq = FormatFixed((NetLiquidation > 0.0 && mktVal != 0.0) ? (mktVal / NetLiquidation * 100.0) : 0.0, 1) + "%";
+    setCol(DCOL_MKTVAL, mktVal, 0, true);
 
     if (t.rtVolRatio5min > 0.0 || t.rtVolSum5min > 0.0) {
         row.volRatio = t.rtVolRatio5min;
