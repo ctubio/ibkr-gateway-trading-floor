@@ -523,7 +523,7 @@ static void Orders_ShowInlinePanel(HWND hWnd, const TradingAPI::OrderInfo& order
     s_editState.conId       = order.conId;
     s_editState.symbol      = order.symbol;
     s_editState.action      = order.action;
-    s_editState.isOvernight = order.includeOvernight;
+    s_editState.isOvernight = order.includeEarly;
     s_editState.fullStopPrice = order.fullStopPrice;
     s_editState.fullProfitPrice = order.fullProfitPrice;
 

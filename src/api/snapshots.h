@@ -17,7 +17,7 @@ struct OrderInfo {
     double trailStopPrice = 0.0;
     std::string status;
     std::string time;
-    bool includeOvernight = false;
+    bool includeEarly = false;
     bool outsideRth = false;
     int parentId = 0;
     std::string ocaGroup;
