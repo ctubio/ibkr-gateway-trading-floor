@@ -1741,7 +1741,7 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
     if (lcX < LC_RIGHT) {
         // Draw large last price (vertically centred, full header height)
         SelectObject(hdc, hFont21ptbold.get());
-        SetTextColor(hdc, textColor);
+        SetTextColor(hdc, L1.halted ? COINS_CLR_GRAY : textColor);
         RECT lastRc = { lcX, 0, LC_RIGHT, HEADER_H - 7 };
         DrawTextA(hdc, lastStr.c_str(), -1, &lastRc, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
