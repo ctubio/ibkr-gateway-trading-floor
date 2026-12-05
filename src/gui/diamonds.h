@@ -1602,7 +1602,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                     AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                     AppendMenuA(hMenu, MF_STRING, 302, "Edit Alerts");
                     AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
-                    AppendMenuA(hMenu, MF_STRING | (sym.empty() ? MF_GRAYED : 0), 303, "Analyze Fundamentals");
+                    AppendMenuA(hMenu, MF_STRING | (sym.empty() ? MF_GRAYED : 0), 303, "View Fundamentals");
                     AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
 
                     AppendMenuA(hMenu, MF_STRING | ((currentGroup == DTAB_ALL        || !isHeldPosition) ? MF_GRAYED : 0), 1, "Move to Growth");

@@ -1,7 +1,7 @@
 #pragma once
 
 static const int WindowSettingsWidth = 543;
-static const int WindowSettingsHeight = 550;
+static const int WindowSettingsHeight = 520;
 
 void StartSettings() { StartGenericWindow(SETTINGS_CLASS_NAME, "Settings", L"TWSAPIClientTradingFloor.Settings", WindowSettingsWidth, WindowSettingsHeight); }
 
@@ -32,7 +32,6 @@ void StartDebugLog() { StartGenericWindow(DEBUGLOG_CLASS_NAME, "Debug Log", L"TW
 #define ID_SETTINGS_CALC_NETLIQ        4023
 #define ID_SETTINGS_OPENCLAW_HOST      4024
 #define ID_SETTINGS_OPENCLAW_HOOK      4025
-#define ID_SETTINGS_OPENCLAW_PORT      4026
 
 static void UpdateDarkModeSettingCheckbox(bool checked) {
     HWND hSettings = FindWindowA(SETTINGS_CLASS_NAME, NULL);
@@ -158,7 +157,6 @@ static const SettingDescriptor settings[] = {
     {"IPAddress",          SettingType::String, std::string("127.0.0.1"), "Address:", ID_SETTINGS_ADDRESS, &addressGateway, SettingsArea::Gateway, 128, 147, 0},
     {"Lock",               SettingType::String, std::string(),            "Lock:", ID_SETTINGS_LOCK, &lockScreen, SettingsArea::Display, 100, 147, ES_PASSWORD},
     {"OpenClawHost",       SettingType::String, std::string(),            "Host:", ID_SETTINGS_OPENCLAW_HOST, &openclawHost, SettingsArea::OpenClaw, 20, 147, 0},
-    {"OpenClawPort",       SettingType::Integer, 443,                     "Port:", ID_SETTINGS_OPENCLAW_PORT, &openclawPort, SettingsArea::OpenClaw, 50, 80, 0},
 };
 
 static const SettingDescriptor* FindSetting(int id) {
@@ -376,11 +374,11 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             //y += 82;
             // ── Openclaw Hook (column 1, under Audio) ───────────────────────
             y += 14 + (30 * 2) + 8;
-            GroupBox(hWnd, "Openclaw Hook:", m, y, w, 14 + (30 * 3) + 8);
+            GroupBox(hWnd, "Openclaw Hook:", m, y, w, 14 + (30 * 2) + 8);
 
             CreateSettingsControls(SettingsArea::OpenClaw, m, y);   // Host: (row 20)
 
-            HWND hHookEdit = MakeRow("Token:", ID_SETTINGS_OPENCLAW_HOOK, m, y, 80, 147, false, ES_PASSWORD);
+            HWND hHookEdit = MakeRow("Token:", ID_SETTINGS_OPENCLAW_HOOK, m, y, 50, 147, false, ES_PASSWORD);
             {
                 std::string savedToken;
                 if (Credentials_LoadSecret(OPENCLAW_CRED_TARGET, savedToken))

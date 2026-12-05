@@ -2,13 +2,14 @@
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Fundamentals analysis -> OpenClaw gateway (POST /hooks/agent)
-// Diamonds context menu "Analyze Fundamentals" sends a prompt for the symbol
+// Diamonds context menu "View Fundamentals" sends a prompt for the symbol
 // to a fresh OpenClaw run. HTTP runs on a detached worker thread (never blocks
 // the UI). The bearer token lives in Windows Credential Manager under
 // OPENCLAW_CRED_TARGET, and the host is configured in the Settings window.
 // Relies on WinInet, wincred, nlohmann/json (all already in use).
 // ═════════════════════════════════════════════════════════════════════════════
 static const char*         OPENCLAW_HOOK_PATH   = "/hooks/agent";
+static const INTERNET_PORT OPENCLAW_HOOK_PORT   = 443;
 static const char*         OPENCLAW_AGENT_ID    = "main";
 
 // Accepts "host", "https://host", or a full URL; returns the bare hostname.
@@ -74,14 +75,13 @@ static void Fundamentals_Analyze(HWND hWnd, const std::string& rawSymbol) {
 
     const std::string host = Fundamentals_NormalizeHost(openclawHost);
     std::string token;
-    if (host.empty() || openclawPort < 1 || openclawPort > 65535 ||
+    if (host.empty() ||
         !Credentials_LoadSecret(OPENCLAW_CRED_TARGET, token) || token.empty()) {
         MessageBoxA(hWnd,
-            "OpenClaw is not configured.\n\nOpen Settings and fill in the Host, Port and Token under \"Openclaw Hook\".",
-            "Analyze Fundamentals", MB_ICONINFORMATION);
+            "OpenClaw is not configured.\n\nOpen Settings and fill in the Host and Token under \"Openclaw Hook\".",
+            "View Fundamentals", MB_ICONINFORMATION);
         return;
     }
-    const INTERNET_PORT port = (INTERNET_PORT)openclawPort;
 
     json payload;
     payload["message"]   = "Please analyze the fundamentals of $" + symbol +
@@ -96,11 +96,11 @@ static void Fundamentals_Analyze(HWND hWnd, const std::string& rawSymbol) {
     std::string body = payload.dump(-1, ' ', false, json::error_handler_t::replace);
 
     try {
-        std::thread([symbol, host, port, token, body]() {
+        std::thread([symbol, host, token, body]() {
             try {
                 std::string resp; DWORD status = 0;
-                if (!Fundamentals_HttpPost(host, port, token, body, resp, status))
-                    LogDebug(std::format("OpenClaw: could not reach {}:{}", host, (int)port));
+                if (!Fundamentals_HttpPost(host, OPENCLAW_HOOK_PORT, token, body, resp, status))
+                    LogDebug(std::format("OpenClaw: could not reach {}:{}", host, (int)OPENCLAW_HOOK_PORT));
                 else if (status == 200 || status == 202)
                     LogDebug("OpenClaw: fundamentals analysis for " + symbol + " submitted.");
                 else

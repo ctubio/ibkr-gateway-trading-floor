@@ -23,7 +23,6 @@ static std::string pathGateway = "";
 static std::string lockScreen  = "";
 static std::string addressGateway  = "";
 static std::string openclawHost = "";
-static int openclawPort = 443;
 static int clientIdGateway     = 0;
 static int groupIdGateway      = 0;
 static int qtyGateway          = 0;
