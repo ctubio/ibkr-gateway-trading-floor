@@ -1,7 +1,7 @@
 #pragma once
 
 static const int WindowSettingsWidth = 543;
-static const int WindowSettingsHeight = 520;
+static const int WindowSettingsHeight = 500;
 
 void StartSettings() { StartGenericWindow(SETTINGS_CLASS_NAME, "Settings", L"TWSAPIClientTradingFloor.Settings", WindowSettingsWidth, WindowSettingsHeight); }
 
