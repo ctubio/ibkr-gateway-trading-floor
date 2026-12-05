@@ -22,6 +22,8 @@ static bool fullScreenAlerts   = false;
 static std::string pathGateway = "";
 static std::string lockScreen  = "";
 static std::string addressGateway  = "";
+static std::string openclawHost = "";
+static int openclawPort = 443;
 static int clientIdGateway     = 0;
 static int groupIdGateway      = 0;
 static int qtyGateway          = 0;
@@ -1059,6 +1061,32 @@ void Session_RestoreWindows(
 // are scoped per-machine.
 
 static const char* CRED_TARGET_NAME = "TWS_Gateway_Credentials";
+static const char* OPENCLAW_CRED_TARGET = "OpenClaw_Hook_Token";
+
+// Saves a single secret under `target`. Empty secret deletes the entry.
+static bool Credentials_SaveSecret(const char* target, const std::string& secret) {
+    if (secret.empty()) {
+        CredDeleteA(target, CRED_TYPE_GENERIC, 0);
+        return true;
+    }
+    CREDENTIALA cred = {};
+    cred.Type               = CRED_TYPE_GENERIC;
+    cred.TargetName         = (LPSTR)target;
+    cred.CredentialBlobSize = (DWORD)secret.size();
+    cred.CredentialBlob     = (LPBYTE)secret.data();
+    cred.Persist            = CRED_PERSIST_LOCAL_MACHINE;
+    cred.UserName           = (LPSTR)"token";
+    return CredWriteA(&cred, 0) == TRUE;
+}
+
+static bool Credentials_LoadSecret(const char* target, std::string& outSecret) {
+    PCREDENTIALA pcred = nullptr;
+    if (!CredReadA(target, CRED_TYPE_GENERIC, 0, &pcred) || !pcred)
+        return false;
+    outSecret.assign((const char*)pcred->CredentialBlob, pcred->CredentialBlobSize);
+    CredFree(pcred);
+    return true;
+}
 
 // Saves username + password, replacing any existing entry. Passing both
 // empty deletes the stored credential instead of writing an empty one.

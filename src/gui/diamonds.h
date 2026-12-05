@@ -1602,6 +1602,8 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                     AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                     AppendMenuA(hMenu, MF_STRING, 302, "Edit Alerts");
                     AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
+                    AppendMenuA(hMenu, MF_STRING | (sym.empty() ? MF_GRAYED : 0), 303, "Analyze Fundamentals");
+                    AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
 
                     AppendMenuA(hMenu, MF_STRING | ((currentGroup == DTAB_ALL        || !isHeldPosition) ? MF_GRAYED : 0), 1, "Move to Growth");
                     AppendMenuA(hMenu, MF_STRING | ((currentGroup == DTAB_GROWTH     || !isHeldPosition) ? MF_GRAYED : 0), 2, "Move to Dividends");
@@ -1672,6 +1674,8 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         auto quickQuote = api().quote(conId);
                         double alertPrice = quickQuote ? (*quickQuote).last : 0.0;
                         StartAlertEditor(sym, conId, alertPrice); // zero when no quote exists
+                    } else if (cmd == 303 && !sym.empty()) {
+                        Fundamentals_Analyze(hWnd, sym);
                     }
                 }
             }

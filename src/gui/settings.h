@@ -1,7 +1,7 @@
 #pragma once
 
 static const int WindowSettingsWidth = 543;
-static const int WindowSettingsHeight = 460;
+static const int WindowSettingsHeight = 550;
 
 void StartSettings() { StartGenericWindow(SETTINGS_CLASS_NAME, "Settings", L"TWSAPIClientTradingFloor.Settings", WindowSettingsWidth, WindowSettingsHeight); }
 
@@ -30,6 +30,9 @@ void StartDebugLog() { StartGenericWindow(DEBUGLOG_CLASS_NAME, "Debug Log", L"TW
 #define ID_SETTINGS_LOCK               4021
 #define ID_SETTINGS_ADDRESS            4022
 #define ID_SETTINGS_CALC_NETLIQ        4023
+#define ID_SETTINGS_OPENCLAW_HOST      4024
+#define ID_SETTINGS_OPENCLAW_HOOK      4025
+#define ID_SETTINGS_OPENCLAW_PORT      4026
 
 static void UpdateDarkModeSettingCheckbox(bool checked) {
     HWND hSettings = FindWindowA(SETTINGS_CLASS_NAME, NULL);
@@ -99,6 +102,14 @@ static void Settings_SaveCredentialsFromUI(HWND hWnd) {
     Credentials_Save(username, password);
 }
 
+static void Settings_SaveOpenClawHookFromUI(HWND hWnd) {
+    std::string token = EditText(GetDlgItem(hWnd, ID_SETTINGS_OPENCLAW_HOOK));
+    size_t b = token.find_first_not_of(" \t\r\n");
+    size_t e = token.find_last_not_of(" \t\r\n");
+    token = (b == std::string::npos) ? std::string() : token.substr(b, e - b + 1);
+    Credentials_SaveSecret(OPENCLAW_CRED_TARGET, token);
+}
+
 enum class SettingType {
     Boolean,
     Integer,
@@ -111,6 +122,7 @@ enum class SettingsArea {
     Audio,
     Trading,
     Display,
+    OpenClaw,
 };
 
 using SettingDefault = std::variant<bool, int, double, std::string>;
@@ -145,6 +157,8 @@ static const SettingDescriptor settings[] = {
     {"Safety",             SettingType::Decimal, 2.0,                     "Safety:", ID_SETTINGS_SAFETY_VALUE, &safetyGateway, SettingsArea::Trading, 152, 80, 0},
     {"IPAddress",          SettingType::String, std::string("127.0.0.1"), "Address:", ID_SETTINGS_ADDRESS, &addressGateway, SettingsArea::Gateway, 128, 147, 0},
     {"Lock",               SettingType::String, std::string(),            "Lock:", ID_SETTINGS_LOCK, &lockScreen, SettingsArea::Display, 100, 147, ES_PASSWORD},
+    {"OpenClawHost",       SettingType::String, std::string(),            "Host:", ID_SETTINGS_OPENCLAW_HOST, &openclawHost, SettingsArea::OpenClaw, 20, 147, 0},
+    {"OpenClawPort",       SettingType::Integer, 443,                     "Port:", ID_SETTINGS_OPENCLAW_PORT, &openclawPort, SettingsArea::OpenClaw, 50, 80, 0},
 };
 
 static const SettingDescriptor* FindSetting(int id) {
@@ -360,6 +374,19 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                 SendMessage(hVoiceCombo, CB_SETCURSEL, selectIdx, 0);
 
             //y += 82;
+            // ── Openclaw Hook (column 1, under Audio) ───────────────────────
+            y += 14 + (30 * 2) + 8;
+            GroupBox(hWnd, "Openclaw Hook:", m, y, w, 14 + (30 * 3) + 8);
+
+            CreateSettingsControls(SettingsArea::OpenClaw, m, y);   // Host: (row 20)
+
+            HWND hHookEdit = MakeRow("Token:", ID_SETTINGS_OPENCLAW_HOOK, m, y, 80, 147, false, ES_PASSWORD);
+            {
+                std::string savedToken;
+                if (Credentials_LoadSecret(OPENCLAW_CRED_TARGET, savedToken))
+                    SetWindowTextA(hHookEdit, savedToken.c_str());
+            }
+
             y = m;
 
             // ── Trading ────────────────────────────────────────────────────── (column 2)
@@ -427,6 +454,9 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             }
             if ((LOWORD(wParam) == ID_SETTINGS_PASSWORD || LOWORD(wParam) == ID_SETTINGS_USERNAME) && HIWORD(wParam) == EN_CHANGE) {
                 Settings_SaveCredentialsFromUI(hWnd);
+            }
+            if (LOWORD(wParam) == ID_SETTINGS_OPENCLAW_HOOK && HIWORD(wParam) == EN_CHANGE) {
+                Settings_SaveOpenClawHookFromUI(hWnd);
             }
             if (HIWORD(wParam) == EN_CHANGE) {
                 if (const SettingDescriptor* setting = FindSetting(LOWORD(wParam));

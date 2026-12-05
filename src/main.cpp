@@ -8,6 +8,7 @@
 #include "api/shared.h"
 #include "api/server.h"
 #include "api/decision.h"
+#include "api/fundamentals.h"
 
 #include "gui/settings.h"
 #include "gui/alerts.h"
