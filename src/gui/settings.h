@@ -141,8 +141,8 @@ struct SettingDescriptor {
 };
 
 static const SettingDescriptor settings[] = {
-    {"Gateway_AutoStart",  SettingType::Boolean, false,                   "Auto-start IBKR Gateway", ID_SETTINGS_AUTO_GATEWAY, &autoGateway, SettingsArea::Gateway, 18, 0, 0},
-    {"Gateway_KillOnExit", SettingType::Boolean, false,                   "Kill IBKR Gateway on exit", ID_SETTINGS_KILL_GATEWAY, &killGatewayOnExit, SettingsArea::Gateway, 44, 0, 0},
+    {"Gateway_AutoStart",  SettingType::Boolean, false,                   "Auto start", ID_SETTINGS_AUTO_GATEWAY, &autoGateway, SettingsArea::Gateway, 18, 0, 0},
+    {"Gateway_KillOnExit", SettingType::Boolean, false,                   "Kill on exit", ID_SETTINGS_KILL_GATEWAY, &killGatewayOnExit, SettingsArea::Gateway, 44, 0, 0},
     {"PlaySounds",         SettingType::Boolean, false,                   "Play notification sounds", ID_SETTINGS_PLAY_SOUNDS, &playSounds, SettingsArea::Audio, 18, 0, 0},
     {"DarkMode",           SettingType::Boolean, false,                   "Dark mode", ID_SETTINGS_DARK_MODE, &darkMode, SettingsArea::Display, 18, 0, 0},
     {"FullScreenAlerts",   SettingType::Boolean, false,                   "Full screen alerts", ID_SETTINGS_FULL_SCREEN_ALERTS, &fullScreenAlerts, SettingsArea::Display, 44, 0, 0},
@@ -305,7 +305,7 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             };
 
             // ── Gateway ──────────────────────────────────────────────────────
-            GroupBox(hWnd, "Gateway:", m, y, w, 280);
+            GroupBox(hWnd, "IBKR Gateway:", m, y, w, 280);
 
             CreateSettingsControls(SettingsArea::Gateway, m, y);
 
