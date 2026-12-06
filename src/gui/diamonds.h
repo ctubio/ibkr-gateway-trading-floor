@@ -759,7 +759,7 @@ static void Diamonds_UpdatePnLCols(HWND hWnd, int conId) {
         double shares = row.sortValues[DCOL_POSITION];
         double costBasis = avgCost * std::fabs(shares);
         double pct = (costBasis > 0.0) ? pnlSingle.unrealizedPnL / costBasis * 100.0 : 0;
-        row.unrealizedPnLPctStr = std::format("{:.1f}%", pct);
+        row.unrealizedPnLPctStr = std::format("{:.0f}%", pct);
 
         
         row.textCols[DCOL_EXCHANGE] = exchange;
@@ -892,7 +892,7 @@ static void Diamonds_UpdateMarketCols(int conId, const TradingAPI::L1Book& t) {
         setNA(DCOL_MKTVAL, DIAMONDS_NO_DATA);
     } else {
         double mktVal = shares * (t.last > 0 ? t.last : t.prevClose);
-        row.pctNetLiq = FormatFixed((NetLiquidation > 0.0 && mktVal != 0.0) ? (mktVal / NetLiquidation * 100.0) : 0.0, 1) + "%";
+        row.pctNetLiq = FormatFixed((NetLiquidation > 0.0 && mktVal != 0.0) ? (mktVal / NetLiquidation * 100.0) : 0.0, 0) + "%";
         setCol(DCOL_MKTVAL, mktVal, 0, true);
     }
 
