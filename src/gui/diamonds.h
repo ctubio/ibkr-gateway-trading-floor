@@ -725,7 +725,7 @@ static void Diamonds_ApplySort(HWND hList) {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 // Sentinel string displayed whenever a value cannot be computed (e.g. market closed, last == 0).
-static const char* DIAMONDS_NO_DATA = "--";
+static const char* DIAMONDS_NO_DATA = "";
 
 static const double BOTTOM_SORT_VALUE = -999999.0;
 
@@ -887,10 +887,14 @@ static void Diamonds_UpdateMarketCols(int conId, const TradingAPI::L1Book& t) {
     row.halted = t.halted;
 
     double shares = row.sortValues[DCOL_POSITION];
-
-    double mktVal = shares * (t.last > 0 ? t.last : t.prevClose);
-    row.pctNetLiq = FormatFixed((NetLiquidation > 0.0 && mktVal != 0.0) ? (mktVal / NetLiquidation * 100.0) : 0.0, 1) + "%";
-    setCol(DCOL_MKTVAL, mktVal, 0, true);
+    if (shares == 0.0) {
+        row.pctNetLiq = DIAMONDS_NO_DATA;
+        setNA(DCOL_MKTVAL, DIAMONDS_NO_DATA);
+    } else {
+        double mktVal = shares * (t.last > 0 ? t.last : t.prevClose);
+        row.pctNetLiq = FormatFixed((NetLiquidation > 0.0 && mktVal != 0.0) ? (mktVal / NetLiquidation * 100.0) : 0.0, 1) + "%";
+        setCol(DCOL_MKTVAL, mktVal, 0, true);
+    }
 
     if (t.rtVolRatio5min > 0.0 || t.rtVolSum5min > 0.0) {
         row.volRatio = t.rtVolRatio5min;
@@ -917,7 +921,7 @@ static void Diamonds_UpdateMarketCols(int conId, const TradingAPI::L1Book& t) {
 
     // 5-minute price change, in dollars, Last vs. the price ~5 minutes ago,
     // sampled from the same long-lived history the sparkline's reference dots
-    // use. Shows "--" until at least 5 minutes of history has accumulated
+    // use. Shows DIAMONDS_NO_DATA until at least 5 minutes of history has accumulated
     // for this symbol (same "appears once ready" behavior as those dots).
     {
         double price5MinAgo = 0.0;
@@ -1030,10 +1034,10 @@ static void Diamonds_Repopulate(HWND hWnd, bool resort = true) {
         cacheRow.textCols[DCOL_SYMBOL] = pos.symbol;
 
         cacheRow.sortValues[DCOL_POSITION] = pos.shares;
-        cacheRow.textCols[DCOL_POSITION] = isHeldPosition ? std::format("{:.4g}", pos.shares) : "--";
+        cacheRow.textCols[DCOL_POSITION] = isHeldPosition ? std::format("{:.4g}", pos.shares) : DIAMONDS_NO_DATA;
 
         cacheRow.sortValues[DCOL_AVGPRICE] = pos.avgCost;
-        cacheRow.textCols[DCOL_AVGPRICE] = isHeldPosition ? std::format("{:.2f}", pos.avgCost) : "--";
+        cacheRow.textCols[DCOL_AVGPRICE] = isHeldPosition ? std::format("{:.2f}", pos.avgCost) : DIAMONDS_NO_DATA;
 
         Diamonds_UpdateAlertCols(pos.conId);
 
@@ -1508,7 +1512,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             }
         }
 
-        // --- VIRTUAL LIST TEXT REQUEST ---
+        // ── VIRTUAL LIST TEXT REQUEST ──────────────────────────────────────────────
         if (hdr->code == LVN_GETDISPINFO) {
             NMLVDISPINFO* pdi = (NMLVDISPINFO*)lParam;
             if (pdi->item.iItem < 0 || pdi->item.iItem >= (int)diamondsState.displayOrder.size()) return 0;
@@ -1747,11 +1751,11 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         return CDRF_NEWFONT;
                     }
                     // Only colour P&L / change columns, and only when the
-                    // cell holds a real numeric value (not the "--" sentinel).
+                    // cell holds a real numeric value (not the DIAMONDS_NO_DATA sentinel).
                     if (cd->iSubItem == DCOL_CHGPCT || cd->iSubItem == DCOL_DAILYPNL || cd->iSubItem == DCOL_POSITION || cd->iSubItem == DCOL_CHG5MIN || cd->iSubItem == DCOL_CHG13WEEK || cd->iSubItem == DCOL_CHG26WEEK || cd->iSubItem == DCOL_CHG52WEEK) {
                         double val = cacheRow.sortValues[cd->iSubItem];
                         if (val < BOTTOM_SORT_VALUE) val = 0.0;
-                        // Guard: skip colouring the "--" sentinel, atof("--") == 0
+                        // Guard: skip colouring the DIAMONDS_NO_DATA sentinel, atof(DIAMONDS_NO_DATA) == 0
                         // which would leave the cell uncoloured anyway, but being
                         // explicit avoids any locale-specific atof surprises.
                         if      (val > 0.0) cd->clrText = COINS_CLR_GREEN;
