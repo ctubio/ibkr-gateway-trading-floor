@@ -1,6 +1,6 @@
 #pragma once
 // "Proxima Nova", Verdana, Arial, sans-serif
-static const int windowDiamondsWidth = 875;
+static const int windowDiamondsWidth = 878;
 void StartDiamonds() { StartGenericWindow(DIAMONDS_CLASS_NAME, "Diamonds", L"TWSAPIClientTradingFloor.Diamonds", windowDiamondsWidth, 420); }
 
 #define ID_DIAMONDS_RESULTS_LIST    7001
@@ -317,7 +317,7 @@ static const DiamondCol diamondCols[] = {
     { "Fake",               0, LVCFMT_RIGHT },
     { "Value",             60, LVCFMT_RIGHT },
     { "Symbol",            90, LVCFMT_LEFT  },
-    { "Position",         110, LVCFMT_RIGHT },
+    { "Position",         110, LVCFMT_LEFT },
     { "AvgPx",             85, LVCFMT_RIGHT },
     { "Last",              90, LVCFMT_RIGHT },
     { "Price",             65, LVCFMT_RIGHT },
@@ -325,7 +325,7 @@ static const DiamondCol diamondCols[] = {
     { "Size",              50, LVCFMT_RIGHT },
     { "VWAP",              70, LVCFMT_RIGHT },
     { "5m",                70, LVCFMT_RIGHT },
-    { "Vol",               60, LVCFMT_RIGHT },
+    { "Vol",               63, LVCFMT_RIGHT },
     { "Daily",             90, LVCFMT_RIGHT },  // {"fix_tag":7681,"name":"Price/EMA(20)","description":"Price to Exponential moving average (N = 20) ratio - 1, displayed in percents","groups":["G40"],"id":"PRICE_VS_EMA20"}
     { "Change %",         100, LVCFMT_RIGHT },  // {"fix_tag":7679,"name":"Price/EMA(100)","description":"Price to Exponential moving average (N = 100) ratio - 1, displayed in percents","groups":["G40"],"id":"PRICE_VS_EMA100"}
     { "13w",              115, LVCFMT_RIGHT },
