@@ -5,6 +5,16 @@ static const int windowMarketHeight = 505;
 
 static const size_t MAX_MARKET_WINDOWS = 3;
 
+static std::string Market_Fmt(double v, int dec = 2) {
+    if (v == 0.0) return "--";
+    return FormatFixed(v, dec);
+}
+static std::string Market_FmtQty(double v) {
+    if (v == 0.0) return "--";
+    if (v == (long long)v) return FormatFixed(v, 0);
+    return FormatFixed(v, 2);
+}
+
 static std::string Market_FmtSz(const TsState* st, double v) {
     if (st && st->isForex) return v == 0.0 ? "--" : formatVolume((long long)v);
     return Market_FmtQty(v);
@@ -166,17 +176,16 @@ static void Market_PaintCaption(HWND hWnd, HDC hdcWin, TsState* state) {
         double chgPct = L1.changePct();
 
         ULONGLONG now = GetTickCount64();
-        VolRateResult vr;
-        vr.vol5min  = state->volRate.total(now);
-        vr.volRatio = state->volRate.ratio(now);
-        COLORREF volColor = (vr.volRatio >= 3.0) ? COINS_CLR_PINK
-                          : (vr.volRatio >= 1.5) ? COINS_CLR_PURPLE : COINS_CLR_BLUE;
+        const double vol5min = state->volRate.total(now);
+        const double volRatio = state->volRate.ratio(now);
+        COLORREF volColor = (volRatio >= 3.0) ? COINS_CLR_PINK
+                          : (volRatio >= 1.5) ? COINS_CLR_PURPLE : COINS_CLR_BLUE;
 
         struct Seg { std::wstring text; COLORREF color; int w; int x; };
         Seg segs[2] = {
             { StringToWide(FormatFixed(chg, state->priceDec) + "  " + FormatFixed(chgPct, 2) + "%"),
               (chg >= 0.0) ? COINS_CLR_GREEN : COINS_CLR_RED, 0, maxX - 80 },
-            { StringToWide(state->isForex ? "" : formatVolume((long long)vr.vol5min)), volColor, 0, maxX },
+            { StringToWide(state->isForex ? "" : formatVolume((long long)vol5min)), volColor, 0, maxX },
         };
 
         for (int i = 0; i < 2; ++i) {
@@ -1635,12 +1644,6 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
     
     if (state->position == 0.0) { uPnlColor = textColor; }
 
-    // ── Volume rate / print-frequency rate (tick-by-tick) ──
-    //ULONGLONG nowTick = GetTickCount64();
-    //VolRateResult volRates;
-    //volRates.vol5min  = state->volRate.total(nowTick);
-    //volRates.volRatio = state->volRate.ratio(nowTick);
-
     double chg    = 0.0;
     double chgPct = 0.0;
     if (L1.last > 0.0) {
@@ -2286,7 +2289,7 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
         }
         if (lockHotkeys || !state || state->minimized) break;
         if (wParam == 'X') {
-            if (!state->isForex) Market_RequestDecision(hWnd, state);
+            if (!state->isForex) Fundamentals_Analyze(hWnd, state->symbol);
             return 0;
         }
         if (wParam == 'E') {
