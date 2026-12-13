@@ -46,8 +46,8 @@ static std::atomic<bool> httpRunning{ false };
 
 // ── JSON helpers (using nlohmann/json) ────────────────────────────────────────
 
-// Serialise one PositionInfo to a JSON object string.
-static std::string PositionToJson(const TradingAPI::PositionInfo& p) {
+// Convert one PositionInfo to a JSON object.
+static json PositionToJson(const TradingAPI::PositionInfo& p) {
     const auto quote = api().quote(p.conId);
     const TradingAPI::L1Book l1 = quote ? *quote : TradingAPI::L1Book{};
 
@@ -86,7 +86,7 @@ static std::string PositionToJson(const TradingAPI::PositionInfo& p) {
     j["dailyPnL"] = p.pnlSingle.dailyPnL;
     j["unrealizedPnL"] = p.pnlSingle.unrealizedPnL;
     j["unrealizedPnL_pct"] = std::format("{:+.2f}%", unrealizedPct);
-    return j.dump();
+    return j;
 }
 
 // ── HTTP framing helpers ──────────────────────────────────────────────────────
@@ -238,53 +238,18 @@ static std::string HandleGetBalance() {
     return MakeOk(j.dump());
 }
 
-// GET /portfolio  →  JSON array of all positions
+// GET /positions  →  JSON array of all positions
 static std::string HandleGetPositions() {
     const auto positions = api().positions();
 
     json arr = json::array();
     for (const auto& [conId, pos] : *positions) {
-        const auto quote = api().quote(pos.conId);
-        const TradingAPI::L1Book l1 = quote ? *quote : TradingAPI::L1Book{};
-
-        double unrealizedPct = 0;
-        double costBasis = pos.avgCost * std::fabs(pos.shares);
-        if (costBasis > 0.0) {
-            unrealizedPct = pos.pnlSingle.unrealizedPnL / costBasis * 100.0;
-        }
-
-        auto weekChangePct = [&](double closeAgo) -> double {
-            return (closeAgo > 0.0 && l1.last > 0.0) ? (l1.last - closeAgo) / closeAgo * 100.0 : 0.0;
-        };
-
-        json j;
-        j["conId"] = pos.conId;
-        j["symbol"] = pos.symbol;
-        j["exchange"] = pos.exchange;
-        j["shares"] = pos.shares;
-        j["avgCost"] = pos.avgCost;
-        j["last"] = l1.last;
-        j["vwap"] = l1.vwap;
-        j["marketValue"] = pos.shares * l1.last;
-        j["week13_low"] = l1.low13;
-        j["week26_low"] = l1.low26;
-        j["week52_low"] = l1.low52;
-        j["week13_high"] = l1.high13;
-        j["week26_high"] = l1.high26;
-        j["week52_high"] = l1.high52;
-        j["week13Change_pct"] = std::format("{:+.2f}%", weekChangePct(pos.closeAgo13Week));
-        j["week26Change_pct"] = std::format("{:+.2f}%", weekChangePct(pos.closeAgo26Week));
-        j["week52Change_pct"] = std::format("{:+.2f}%", weekChangePct(pos.closeAgo52Week));
-        j["dailyChange_pct"] = std::format("{:+.2f}%", l1.changePct());
-        j["dailyPnL"] = pos.pnlSingle.dailyPnL;
-        j["unrealizedPnL"] = pos.pnlSingle.unrealizedPnL;
-        j["unrealizedPnL_pct"] = std::format("{:+.2f}%", unrealizedPct);
-        arr.push_back(j);
+        arr.push_back(PositionToJson(pos));
     }
     return arr.dump();
 }
 
-// GET /portfolio/{SYMBOL}  →  JSON object for a single position (or empty on miss)
+// GET /position/{SYMBOL}  →  JSON object for a single position (or empty on miss)
 static std::string HandleGetPositionBySymbol(const std::string& symbol) {
     std::string upper = symbol;
     std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
@@ -294,7 +259,7 @@ static std::string HandleGetPositionBySymbol(const std::string& symbol) {
         std::string posSymbol = pos.symbol;
         std::transform(posSymbol.begin(), posSymbol.end(), posSymbol.begin(), ::toupper);
         if (posSymbol == upper) {
-            return PositionToJson(pos);
+            return PositionToJson(pos).dump();
         }
     }
     return "";

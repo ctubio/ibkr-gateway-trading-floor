@@ -212,6 +212,26 @@ static void Orders_HideInlinePanel(HWND hWnd) {
     InvalidateRect(GetDlgItem(hWnd, ID_ORDERS_LIST), NULL, TRUE);
 }
 
+static void Orders_CancelInlineEdit(HWND hWnd) {
+    if (!s_editState.panelVisible || s_editState.orderId == 0)
+        return;
+
+    // Unsent placeholders never reached TWS, so there is no order to cancel.
+    HWND hList = GetDlgItem(hWnd, ID_ORDERS_LIST);
+    if (s_editState.isUnsent) {
+        int sel = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
+        if (sel >= 0) ListView_DeleteItem(hList, sel);
+
+        unsentOrders.erase(s_editState.orderId);
+        SetOrdersTitle(hWnd, orderSort(*api().orders()));
+    } else {
+        api().cancelOrder(s_editState.orderId, true);
+    }
+
+    Orders_HideInlinePanel(hWnd);
+    SetFocus(hList);
+}
+
 // Rebuilds the ListView from the current snapshot, preserving any Unsent
 // placeholder rows in place. Only rows whose orderId is NOT in unsentOrders
 // get deleted/rebuilt; Unsent rows are left untouched unless a real order
@@ -374,24 +394,7 @@ static LRESULT CALLBACK EditField_SubclassProc(HWND hWnd, UINT message, WPARAM w
 
     if (message == WM_KEYDOWN) {
         if (wParam == VK_ESCAPE) {
-            if (s_editState.panelVisible && s_editState.orderId != 0) {
-                HWND hParent = GetParent(hWnd);
-                // Unsent placeholder never reached TWS, nothing to cancel there.
-                HWND hList = GetDlgItem(hParent, ID_ORDERS_LIST);
-                if (s_editState.isUnsent) {
-                    int sel = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
-                    if (sel >= 0) ListView_DeleteItem(hList, sel);
-                    
-                    auto uit = unsentOrders.find(s_editState.orderId);
-                    if (uit != unsentOrders.end())
-                        unsentOrders.erase(s_editState.orderId);
-                    SetOrdersTitle(hParent, orderSort(*api().orders()));
-                } else {
-                    api().cancelOrder(s_editState.orderId, true);
-                }
-                Orders_HideInlinePanel(hParent);
-                SetFocus(hList);
-            }
+            Orders_CancelInlineEdit(GetParent(hWnd));
             return 0;
         }
         if (wParam == VK_RETURN) {
@@ -744,23 +747,7 @@ LRESULT CALLBACK WndProcOrders(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
             if (hdr->code == LVN_KEYDOWN) {
                 NMLVKEYDOWN* kd = (NMLVKEYDOWN*)lParam;
                 if (kd->wVKey == VK_ESCAPE) {
-                    if (s_editState.panelVisible && s_editState.orderId != 0) {
-                        // Unsent placeholder never reached TWS, nothing to cancel there.
-                        HWND hList = GetDlgItem(hWnd, ID_ORDERS_LIST);
-                        if (s_editState.isUnsent) {
-                            int sel = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
-                            if (sel >= 0) ListView_DeleteItem(hList, sel);
-                    
-                            auto uit = unsentOrders.find(s_editState.orderId);
-                            if (uit != unsentOrders.end())
-                                unsentOrders.erase(s_editState.orderId);
-                            SetOrdersTitle(hWnd, orderSort(*api().orders()));
-                        } else {
-                            api().cancelOrder(s_editState.orderId, true);
-                        }
-                        Orders_HideInlinePanel(hWnd);
-                        SetFocus(hList);
-                    }
+                    Orders_CancelInlineEdit(hWnd);
                 }
                 return 0;
             }
