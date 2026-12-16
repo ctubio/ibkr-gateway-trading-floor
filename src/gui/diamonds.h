@@ -1,6 +1,6 @@
 #pragma once
 // "Proxima Nova", Verdana, Arial, sans-serif
-static const int windowDiamondsWidth = 878;
+static const int windowDiamondsWidth = 813;
 void StartDiamonds() { StartGenericWindow(DIAMONDS_CLASS_NAME, "Diamonds", L"TWSAPIClientTradingFloor.Diamonds", windowDiamondsWidth, 420); }
 
 #define ID_DIAMONDS_RESULTS_LIST    7001
@@ -357,7 +357,7 @@ static int Diamonds_ExtraWidth(bool maximized) {
     }
     if (maximized && (diamondsState.checkedTabs & (1u << 2))) {
         extraWidth += diamondCols[DCOL_CHG13WEEK].width + diamondCols[DCOL_CHG26WEEK].width +
-                      diamondCols[DCOL_CHG52WEEK].width + diamondCols[DCOL_AVGPRICE].width +
+                      diamondCols[DCOL_CHG52WEEK].width + diamondCols[DCOL_AVGPRICE].width + diamondCols[DCOL_BIDASK].width +
                       diamondCols[DCOL_SIZE].width + diamondCols[DCOL_VWAP].width + diamondCols[DCOL_EXCHANGE].width;
     }
     if (extraWidth > 0) extraWidth += 10;
@@ -394,6 +394,7 @@ static void Diamonds_UpdateDivColumnsVisibility(HWND hWnd) {
     ListView_SetColumnWidth(hList, DCOL_SIZE,     showWeeks ? diamondCols[DCOL_SIZE].width     : 0);
     ListView_SetColumnWidth(hList, DCOL_VWAP,     showWeeks ? diamondCols[DCOL_VWAP].width     : 0);
     ListView_SetColumnWidth(hList, DCOL_AVGPRICE, showWeeks ? diamondCols[DCOL_AVGPRICE].width : 0);
+    ListView_SetColumnWidth(hList, DCOL_BIDASK,   showWeeks ? diamondCols[DCOL_BIDASK].width   : 0);
     ListView_SetColumnWidth(hList, DCOL_EXCHANGE, showWeeks ? diamondCols[DCOL_EXCHANGE].width : 0);
 
     const int extraWidth = Diamonds_ExtraWidth(isMaximized);
