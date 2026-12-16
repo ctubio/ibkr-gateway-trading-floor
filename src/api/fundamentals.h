@@ -1,16 +1,15 @@
 #pragma once
 
 // ═════════════════════════════════════════════════════════════════════════════
-// Fundamentals analysis -> OpenClaw gateway (POST /hooks/agent)
-// Diamonds context menu "View Fundamentals" sends a prompt for the symbol
-// to a fresh OpenClaw run. HTTP runs on a detached worker thread (never blocks
+// Fundamentals analysis -> OpenClaw gateway (POST /hooks/fundamentals)
+// Diamonds context menu "View Fundamentals" sends the symbol to the mapped
+// OpenClaw hook. HTTP runs on a detached worker thread (never blocks
 // the UI). The bearer token lives in Windows Credential Manager under
 // OPENCLAW_CRED_TARGET, and the host is configured in the Settings window.
 // Relies on WinInet, wincred, nlohmann/json (all already in use).
 // ═════════════════════════════════════════════════════════════════════════════
-static const char*         OPENCLAW_HOOK_PATH   = "/hooks/agent";
+static const char*         OPENCLAW_HOOK_PATH   = "/hooks/fundamentals";
 static const INTERNET_PORT OPENCLAW_HOOK_PORT   = 443;
-static const char*         OPENCLAW_AGENT_ID    = "main";
 
 // Accepts "host", "https://host", or a full URL; returns the bare hostname.
 static std::string Fundamentals_NormalizeHost(std::string host) {
@@ -84,15 +83,7 @@ static void Fundamentals_Analyze(HWND hWnd, const std::string& rawSymbol) {
     }
 
     json payload;
-    payload["message"]   = "Please analyze the fundamentals of $" + symbol +
-                           " using the mcp of ibkr and the market-api skill.";
-    payload["name"]      = "Fundamentals";
-    payload["agentId"]   = OPENCLAW_AGENT_ID;
-    // Unique key => brand-new session per click. Requires hooks.allowRequestSessionKey
-    // + allowedSessionKeyPrefixes ["hook:"]; delete this line if not enabled.
-    payload["sessionKey"] = std::format("hook:fundamentals:{}:{}", symbol, GetTickCount64());
-    payload["wakeMode"]  = "now";
-    payload["deliver"]   = false;
+    payload["symbol"] = symbol;
     std::string body = payload.dump(-1, ' ', false, json::error_handler_t::replace);
 
     try {
