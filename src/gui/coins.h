@@ -358,31 +358,26 @@ static void UpdateMarketClock(HWND hWnd) {
     const int T_CLOSE_IMBAL = 15 * 3600 + 30 * 60;        // 15:30 ET (20m before 15:50)
     const int T_CLOSE_BELL  = 15 * 3600 + 50 * 60;         // 15:50 ET (10m before 16:00)
     const int T_CLOSE       = 16 * 3600;                  // 16:00 ET
-    const int T_EARLY       = 20 * 3600;                  // 20:00 ET: regular exchanges pause, EARLY (ATS-only) session starts
+    const int T_EARLY       = 20 * 3600;                  // 20:00 ET: regular exchanges pause, EARLY (ATS-only) session starts Mon-Thu
     const int T_PREMARKET   = 21 * 3600;                  // 21:00 ET: exchanges reopen, pre-market for the next day
-    const int T_SUNDAY_EARLY = 18 * 3600;                 // Sunday 18:00 ET: EARLY session opens the week
     
     std::string phase;
     int target_secs = 0;
 
-    // 1. Weekend / market closed (Fri 20:00 ET -> Sun 18:00 ET)
+    // 1. Weekend 24/7 session (Fri 20:00 ET -> Sun 21:00 ET)
     if (wd == std::chrono::Friday && total_secs >= T_EARLY) {
-        phase = "Market Closed";
-        target_secs = (2 * DAY) + T_SUNDAY_EARLY;      // Fri -> Sun 18:00
+        phase = "24/7";
+        target_secs = (2 * DAY) + T_PREMARKET;         // Fri -> Sun 21:00
         coinsState.clockColor = COINS_CLR_GRAY;
     } else if (wd == std::chrono::Saturday) {
-        phase = "Market Closed";
-        target_secs = DAY + T_SUNDAY_EARLY;            // Sat -> Sun 18:00
+        phase = "24/7";
+        target_secs = DAY + T_PREMARKET;               // Sat -> Sun 21:00
         coinsState.clockColor = COINS_CLR_GRAY;
     }
-    // 2. Sunday: opens with the EARLY session at 18:00, exchanges at 21:00
+    // 2. Sunday: 24/7 until 21:00, then pre-market
     else if (wd == std::chrono::Sunday) {
-        if (total_secs < T_SUNDAY_EARLY) {
-            phase = "Market Closed";
-            target_secs = T_SUNDAY_EARLY;
-            coinsState.clockColor = COINS_CLR_GRAY;
-        } else if (total_secs < T_PREMARKET) {
-            phase = "EARLY";
+        if (total_secs < T_PREMARKET) {
+            phase = "24/7";
             target_secs = T_PREMARKET;
             coinsState.clockColor = COINS_CLR_GRAY;
         } else {
