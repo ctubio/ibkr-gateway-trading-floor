@@ -9,6 +9,7 @@
 // Relies on WinInet, wincred, nlohmann/json (all already in use).
 // ═════════════════════════════════════════════════════════════════════════════
 static const char*         OPENCLAW_HOOK_PATH   = "/hooks/fundamentals";
+static const char*         OPENCLAW_ALERTS_HOOK_PATH = "/hooks/alerts";
 static const INTERNET_PORT OPENCLAW_HOOK_PORT   = 443;
 
 // Accepts "host", "https://host", or a full URL; returns the bare hostname.
@@ -26,6 +27,7 @@ static std::string Fundamentals_NormalizeHost(std::string host) {
 }
 
 static bool Fundamentals_HttpPost(const std::string& host, INTERNET_PORT port,
+                                  const std::string& path,
                                   const std::string& token, const std::string& body,
                                   std::string& response, DWORD& status) {
     HINTERNET hInet = InternetOpenA("TradingFloor/1.0", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
@@ -41,7 +43,7 @@ static bool Fundamentals_HttpPost(const std::string& host, INTERNET_PORT port,
 
     DWORD reqFlags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI;
     if (port == INTERNET_DEFAULT_HTTPS_PORT) reqFlags |= INTERNET_FLAG_SECURE;
-    HINTERNET hReq = HttpOpenRequestA(hConn, "POST", OPENCLAW_HOOK_PATH, NULL, NULL, NULL, reqFlags, 0);
+    HINTERNET hReq = HttpOpenRequestA(hConn, "POST", path.c_str(), NULL, NULL, NULL, reqFlags, 0);
     bool ok = false;
     if (hReq) {
         std::string headers = "Content-Type: application/json\r\nAuthorization: Bearer " + token + "\r\n";
@@ -61,8 +63,11 @@ static bool Fundamentals_HttpPost(const std::string& host, INTERNET_PORT port,
     return ok;
 }
 
-// Entry point: call from the UI thread (Diamonds context menu).
-static void Fundamentals_Analyze(HWND hWnd, const std::string& rawSymbol) {
+// Shared implementation: posts {"symbol": ...} to the given OpenClaw hook path.
+// Call from the UI thread.
+static void OpenClaw_PostSymbol(HWND hWnd, const std::string& rawSymbol,
+                               const std::string& hookPath,
+                               const char* uiTitle, const std::string& logLabel) {
     // Same symbol rules as the HTTP server / history endpoints.
     std::string symbol = rawSymbol;
     if (symbol.empty() || symbol.size() > 16) return;
@@ -78,7 +83,7 @@ static void Fundamentals_Analyze(HWND hWnd, const std::string& rawSymbol) {
         !Credentials_LoadSecret(OPENCLAW_CRED_TARGET, token) || token.empty()) {
         MessageBoxA(hWnd,
             "OpenClaw is not configured.\n\nOpen Settings and fill in the Host and Token under \"Openclaw Hook\".",
-            "View Fundamentals", MB_ICONINFORMATION);
+            uiTitle, MB_ICONINFORMATION);
         return;
     }
 
@@ -87,15 +92,15 @@ static void Fundamentals_Analyze(HWND hWnd, const std::string& rawSymbol) {
     std::string body = payload.dump(-1, ' ', false, json::error_handler_t::replace);
 
     try {
-        std::thread([symbol, host, token, body]() {
+        std::thread([symbol, host, token, body, hookPath, logLabel]() {
             try {
                 std::string resp; DWORD status = 0;
-                if (!Fundamentals_HttpPost(host, OPENCLAW_HOOK_PORT, token, body, resp, status))
+                if (!Fundamentals_HttpPost(host, OPENCLAW_HOOK_PORT, hookPath, token, body, resp, status))
                     LogDebug(std::format("OpenClaw: could not reach {}:{}", host, (int)OPENCLAW_HOOK_PORT));
                 else if (status == 200 || status == 202)
-                    LogDebug("OpenClaw: fundamentals analysis for " + symbol + " submitted.");
+                    LogDebug("OpenClaw: " + logLabel + " for " + symbol + " submitted.");
                 else
-                    LogDebug(std::format("OpenClaw: HTTP {} for {}: {}", status, symbol, resp.substr(0, 300)));
+                    LogDebug(std::format("OpenClaw: HTTP {} for {} ({}): {}", status, symbol, hookPath, resp.substr(0, 300)));
             } catch (const std::exception& e) {
                 LogDebug(std::string("OpenClaw request failed: ") + e.what());
             } catch (...) {
@@ -105,4 +110,16 @@ static void Fundamentals_Analyze(HWND hWnd, const std::string& rawSymbol) {
     } catch (const std::exception& e) {
         LogDebug(std::string("OpenClaw: could not start request thread: ") + e.what());
     }
+}
+
+// Diamonds context menu "View Fundamentals" -> POST /hooks/fundamentals
+static void Fundamentals_Analyze(HWND hWnd, const std::string& rawSymbol) {
+    OpenClaw_PostSymbol(hWnd, rawSymbol, OPENCLAW_HOOK_PATH,
+                        "View Fundamentals", "fundamentals analysis");
+}
+
+// Diamonds context menu "Edit Alerts by Fundamentals" -> POST /hooks/alerts
+static void Fundamentals_EditAlerts(HWND hWnd, const std::string& rawSymbol) {
+    OpenClaw_PostSymbol(hWnd, rawSymbol, OPENCLAW_ALERTS_HOOK_PATH,
+                        "Edit Alerts by Fundamentals", "alerts analysis");
 }

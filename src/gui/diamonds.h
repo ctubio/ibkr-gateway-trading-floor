@@ -1606,6 +1606,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
 
                     AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                     AppendMenuA(hMenu, MF_STRING, 302, "Edit Alerts");
+                    AppendMenuA(hMenu, MF_STRING | (sym.empty() ? MF_GRAYED : 0), 304, "Edit Alerts by Fundamentals");
                     AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                     AppendMenuA(hMenu, MF_STRING | (sym.empty() ? MF_GRAYED : 0), 303, "View Fundamentals");
                     AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
@@ -1681,6 +1682,8 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         StartAlertEditor(sym, conId, alertPrice); // zero when no quote exists
                     } else if (cmd == 303 && !sym.empty()) {
                         Fundamentals_Analyze(hWnd, sym);
+                    } else if (cmd == 304 && !sym.empty()) {
+                        Fundamentals_EditAlerts(hWnd, sym);
                     }
                 }
             }
