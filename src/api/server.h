@@ -13,6 +13,8 @@
 //                               Body: {"symbol":"AAPL","side":"BUY","quantity":10,"price":175.50}
 //                               Also forwards the order to the external coins at
 //                               http://192.168.1.105:2025/paper?action=place_trade
+//    POST /alerts             → Set/edit/delete the Alert Up / Alert Down of a symbol
+//                               Body: {"symbol":"AAPL","up":210.5,"down":""}
 //
 //  The server listens on 0.0.0.0:PORT (default 4011) so it is reachable from
 //  the LAN.  Call HttpServer_Start() once after WinMain initialises and
@@ -1364,6 +1366,147 @@ static std::string HandlePostTrade(const std::string& body) {
     return MakeOk(respObj.dump());
 }
 
+// ── POST /alerts ──────────────────────────────────────────────────────────────
+
+// Defined in gui/alerts.h (included after this header).
+static void Alerts_NotifyChanged(int conId);
+
+enum class AlertAction { Keep, Clear, Set };
+struct AlertFieldValue {
+    AlertAction action = AlertAction::Keep;
+    std::string text;
+};
+
+// Field absent -> Keep. null or "" -> Clear. Positive number / numeric string -> Set.
+static bool ParseAlertField(const json& j, const char* name, AlertFieldValue& out, std::string& error) {
+    auto it = j.find(name);
+    if (it == j.end()) return true;
+
+    if (it->is_null()) { out.action = AlertAction::Clear; return true; }
+
+    double value = 0.0;
+    if (it->is_number()) {
+        value = it->get<double>();
+    } else if (it->is_string()) {
+        std::string s = it->get<std::string>();
+        const size_t b = s.find_first_not_of(" \t\r\n");
+        const size_t e = s.find_last_not_of(" \t\r\n");
+        s = (b == std::string::npos) ? std::string() : s.substr(b, e - b + 1);
+        if (s.empty()) { out.action = AlertAction::Clear; return true; }
+        auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
+        if (ec != std::errc{} || ptr != s.data() + s.size()) {
+            error = std::string("'") + name + "' is not a valid number";
+            return false;
+        }
+    } else {
+        error = std::string("'") + name + "' must be a number, a numeric string, null or \"\"";
+        return false;
+    }
+
+    if (!std::isfinite(value) || value <= 0.0) {
+        error = std::string("'") + name + "' must be greater than 0 (or empty/null to delete it)";
+        return false;
+    }
+    out.action = AlertAction::Set;
+    out.text = std::format("{}", value);
+    return true;
+}
+
+static std::string HttpExtractBody(const std::string& raw) {
+    size_t bodyStart = raw.find("\r\n\r\n");
+    if (bodyStart != std::string::npos) return raw.substr(bodyStart + 4);
+    size_t alt = raw.find("\n\n");
+    return alt != std::string::npos ? raw.substr(alt + 2) : std::string();
+}
+
+// POST /alerts
+// Body: {"symbol":"AAPL","up":210.5,"down":""}   (optional "conId")
+static std::string HandlePostAlerts(const std::string& body) {
+    auto bad = [](const std::string& msg) {
+        return MakeHttpResponse(400, "Bad Request", json{{"error", msg}}.dump());
+    };
+
+    json j;
+    try { j = json::parse(body); } catch (...) { return bad("invalid json payload"); }
+    if (!j.is_object()) return bad("invalid json payload");
+
+    std::string symbol = j.contains("symbol") && j["symbol"].is_string() ? j["symbol"].get<std::string>() : "";
+    if (symbol.empty() || symbol.size() > 16)
+        return bad("symbol must contain only letters, digits, . or - and be at most 16 characters");
+    for (char& c : symbol) {
+        const unsigned char v = static_cast<unsigned char>(c);
+        if (!std::isalnum(v) && v != '.' && v != '-')
+            return bad("symbol must contain only letters, digits, . or - and be at most 16 characters");
+        c = static_cast<char>(std::toupper(v));
+    }
+
+    AlertFieldValue up, down;
+    std::string error;
+    if (!ParseAlertField(j, "up", up, error) || !ParseAlertField(j, "down", down, error))
+        return bad(error);
+    if (up.action == AlertAction::Keep && down.action == AlertAction::Keep)
+        return bad("provide at least one of 'up' or 'down' (use \"\" or null to delete)");
+
+    // ── Resolve conId ─────────────────────────────────────────────────────────
+    int conId = 0;
+    if (j.contains("conId")) {
+        if (!j["conId"].is_number_integer() || j["conId"].get<long long>() <= 0 ||
+            j["conId"].get<long long>() > std::numeric_limits<int>::max())
+            return bad("conId must be a positive integer");
+        conId = j["conId"].get<int>();
+    }
+    if (conId == 0) {
+        const auto positions = api().positions();
+        for (const auto& [id, pos] : *positions) {
+            std::string sym = pos.symbol;
+            std::transform(sym.begin(), sym.end(), sym.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            if (sym == symbol) { conId = id; break; }
+        }
+    }
+    if (conId == 0) conId = api().resolveConId(symbol);
+    if (conId <= 0) {
+        return MakeNotFound(json{{"error",
+            "could not resolve symbol (not connected, unknown symbol?); you can pass \"conId\" explicitly"}}.dump());
+    }
+
+    // ── Merge with stored values and save (same storage as the Alert Editor) ──
+    static std::mutex alertsMutex;
+    std::string upStr, downStr;
+    {
+        std::lock_guard<std::mutex> lock(alertsMutex);
+        Settings_Alerts_Load(symbol, conId, upStr, downStr);
+        if (up.action == AlertAction::Set)        upStr = up.text;
+        else if (up.action == AlertAction::Clear) upStr.clear();
+        if (down.action == AlertAction::Set)        downStr = down.text;
+        else if (down.action == AlertAction::Clear) downStr.clear();
+        if (!upStr.empty() && !downStr.empty()) {
+            double upValue = 0.0, downValue = 0.0;
+            const auto [upEnd, upError] = std::from_chars(
+                upStr.data(), upStr.data() + upStr.size(), upValue);
+            const auto [downEnd, downError] = std::from_chars(
+                downStr.data(), downStr.data() + downStr.size(), downValue);
+            if (upError != std::errc{} || upEnd != upStr.data() + upStr.size() ||
+                downError != std::errc{} || downEnd != downStr.data() + downStr.size() ||
+                !std::isfinite(upValue) || !std::isfinite(downValue))
+                return bad("stored alert values must be valid numbers");
+            if (upValue <= downValue)
+                return bad("'up' must be greater than 'down'");
+        }
+        Settings_Alerts_Save(symbol, conId, upStr, downStr);
+    }
+
+    UiDispatcher::instance().post([conId] { Alerts_NotifyChanged(conId); });
+
+    json resp;
+    resp["status"] = "ok";
+    resp["symbol"] = symbol;
+    resp["conId"]  = conId;
+    resp["up"]     = upStr.empty()   ? json(nullptr) : json(std::atof(upStr.c_str()));
+    resp["down"]   = downStr.empty() ? json(nullptr) : json(std::atof(downStr.c_str()));
+    return MakeOk(resp.dump());
+}
+
 // ── Request routing ───────────────────────────────────────────────────────────
 
 static std::string RouteRequest(const std::string& rawRequest) {
@@ -1403,6 +1546,17 @@ static std::string RouteRequest(const std::string& rawRequest) {
             if (alt != std::string::npos) body = rawRequest.substr(alt + 2);
         }
         return HandlePostTrade(body);
+    }
+
+    // ── POST /alerts ──────────────────────────────────────────────────────────
+    if (path == "/alerts" || path == "/alerts/") {
+        if (method != "POST") return MakeMethodNotAllowed();
+        std::string origin;
+        if (HttpGetHeader(rawRequest, "Origin", origin)) {
+            return MakeHttpResponse(403, "Forbidden",
+                "{\"error\":\"browser-origin requests are not allowed\"}");
+        }
+        return HandlePostAlerts(HttpExtractBody(rawRequest));
     }
 
     if (method != "GET") return MakeMethodNotAllowed();

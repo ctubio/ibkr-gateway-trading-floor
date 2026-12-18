@@ -261,6 +261,9 @@ public:
     // ── Symbol search ─────────────────────────────────────────────────────────
 
     void searchSymbols(HWND hWnd, std::string pattern);
+    // Resolves a plain stock symbol to a conId (cached). Blocks; call from a
+    // worker thread (e.g. an HTTP handler), never the UI thread. Returns 0 on failure.
+    int resolveConId(const std::string& symbol, int timeoutMs = 5000);
 
     // ── FX / Currency Conversion (Coins "Exchange Currency" popup) ───────────
     // Subscribes streaming market data for the EUR.USD spot FX contract on
