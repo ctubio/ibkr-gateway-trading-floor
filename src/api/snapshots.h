@@ -56,6 +56,7 @@ struct L1Book {
     double vwap = 0.0;
     double bidSize = 0.0;
     double askSize = 0.0;
+    double auctionImbalance = 0.0; // AUCTION_IMBALANCE (field 36, generic tick 225): >0 BUY, <0 SELL
     double low13 = 0.0;
     double high13 = 0.0;
     double low26 = 0.0;

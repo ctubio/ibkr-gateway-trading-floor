@@ -1684,11 +1684,19 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
         //{ "", formatVolume((long long)volRates.vol5min), rateColor(volRates.volRatio) },
     };
 
+    std::string imbStr;
+    COLORREF imbColor = textColor;
+    if (L1.auctionImbalance != 0.0) {
+        imbStr = " " + formatVolume(std::llabs(static_cast<long long>(std::llround(L1.auctionImbalance))));
+        imbColor = (L1.auctionImbalance > 0.0) ? COINS_CLR_GREEN : COINS_CLR_RED;
+    }
+
     // Row 2: Pos  Avg  Vol-rate  Freq-rate
     StatItem row2[] = {
         //{ "", Market_Fmt(L1.open),  openColor},
         { "", " " + Market_Fmt(L1.low, state->priceDec),   lowColor, MOON_GLYPH   },
-        { "", "",               lowColor, FLAG_GLYPH  },
+        { "", "",               imbColor, FLAG_GLYPH  },
+        { "", imbStr,               imbColor   },
         //{ "", chgStr,               (chg >= 0.0) ? COINS_CLR_GREEN : COINS_CLR_RED, FLAG_GLYPH  },
     };
 
@@ -2025,8 +2033,9 @@ static void Market_OnQuote(TsState* state) {
     if (fresh.low       > 0.0) state->l1Info.low       = fresh.low;
     state->l1Info.bid     = fresh.bid;
     state->l1Info.ask     = fresh.ask;
-    state->l1Info.bidSize = fresh.bidSize;
-    state->l1Info.askSize = fresh.askSize;
+    state->l1Info.bidSize          = fresh.bidSize;
+    state->l1Info.askSize          = fresh.askSize;
+    state->l1Info.auctionImbalance = fresh.auctionImbalance;
     if (fresh.vwap      > 0.0) state->l1Info.vwap      = fresh.vwap;
     state->marketHdrDirty = true;
 }

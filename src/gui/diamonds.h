@@ -65,6 +65,7 @@ enum DiamondColIdx {
     DCOL_LAST,
     DCOL_BIDASK,
     DCOL_ALERT,
+    DCOL_IMBALANCE,
     DCOL_SIZE,
     DCOL_VWAP,
     DCOL_CHG5MIN,
@@ -106,6 +107,7 @@ struct DiamondRowCache {
     std::string downStr = "";  // for DCOL_ALERT multi-line display
     double upAlert = 0.0;  // for DCOL_ALERT multi-line display
     double downAlert = 0.0;  // for DCOL_ALERT multi-line display
+    double imbalance = 0.0;  // for DCOL_IMBALANCE (>0 BUY, <0 SELL)
     std::string unrealizedPnLPctStr = "";
     double volRatio = 0.0; // used to color DCOL_VOLRATE
 };
@@ -153,6 +155,7 @@ struct DiamondsState {
     // Maps conId → color index (0..DIAMONDS_COLOR_COUNT-1), or not present = inherit.
     std::unordered_map<int, int> symbolColors;
     bool checkboxesVisible = false;
+    bool imbalancesVisible = false;
     // ── Sort state ────────────────────────────────────────────────────────────────
     int sortCol = DCOL_SYMBOL;
     bool sortAsc = false;
@@ -322,6 +325,7 @@ static const DiamondCol diamondCols[] = {
     { "Last",              90, LVCFMT_RIGHT },
     { "Price",             65, LVCFMT_RIGHT },
     { "Alert",             45, LVCFMT_RIGHT },
+    { "Imb",               45, LVCFMT_RIGHT },
     { "Size",              50, LVCFMT_RIGHT },
     { "VWAP",              70, LVCFMT_RIGHT },
     { "5m",                70, LVCFMT_RIGHT },
@@ -848,6 +852,14 @@ static void Diamonds_UpdateMarketCols(int conId, const TradingAPI::L1Book& t) {
     row.sortValues[DCOL_BIDASK] = (t.ask + t.bid) / 2;
     row.textCols[DCOL_BIDASK]   = row.askStr + "\n" + row.bidStr;
 
+    row.imbalance = t.auctionImbalance;
+    row.sortValues[DCOL_IMBALANCE] = t.auctionImbalance;
+    if (t.auctionImbalance != 0.0) {
+        row.textCols[DCOL_IMBALANCE] = formatVolume(std::llabs(static_cast<long long>(std::llround(t.auctionImbalance))));
+    } else {
+        row.textCols[DCOL_IMBALANCE] = DIAMONDS_NO_DATA;
+    }
+
 
     setCol(DCOL_DIV_AMT, t.dividendAmount,  3, true);
     setCol(DCOL_ANNUAL_DIV, t.annualDividends, 3, true);
@@ -960,6 +972,26 @@ static void Diamonds_UpdateAlertCols(int conId) {
 
     row.textCols[DCOL_ALERT] = row.upStr + "\n" + row.downStr;
     row.sortValues[DCOL_ALERT]   = (row.upAlert + row.downAlert) / 2.0;
+}
+
+static bool Diamonds_HasImbalances() {
+    for (int conId : diamondsState.displayConIds) {
+        auto it = diamondsState.dataCache.find(conId);
+        if (it != diamondsState.dataCache.end() && it->second.imbalance != 0.0)
+            return true;
+    }
+    return false;
+}
+
+static void Diamonds_UpdateImbalanceColumnVisibility(HWND hWnd) {
+    HWND hList = GetDlgItem(hWnd, ID_DIAMONDS_RESULTS_LIST);
+    if (!hList) return;
+    bool showImb = Diamonds_HasImbalances();
+    if (showImb == diamondsState.imbalancesVisible) return;
+    diamondsState.imbalancesVisible = showImb;
+    ListView_SetColumnWidth(hList, DCOL_ALERT,     showImb ? 0 : diamondCols[DCOL_ALERT].width);
+    ListView_SetColumnWidth(hList, DCOL_IMBALANCE, showImb ? diamondCols[DCOL_IMBALANCE].width : 0);
+    InvalidateRect(hList, NULL, TRUE);
 }
 
 // ── Repopulate ────────────────────────────────────────────────────────────────
@@ -1083,6 +1115,7 @@ static void Diamonds_Repopulate(HWND hWnd, bool resort = true) {
     InvalidateRect(hList, NULL, FALSE);
     if (resort) Diamonds_ApplySort(hList);
 
+    Diamonds_UpdateImbalanceColumnVisibility(hWnd);
     Diamonds_UpdateAnyButton(hWnd);
 }
 
@@ -1114,6 +1147,7 @@ static void Diamonds_FlushDirty(HWND hWnd) {
                 diamondsState.dirtyRedraw.insert(conId);
             }
         }
+        Diamonds_UpdateImbalanceColumnVisibility(hWnd);
     }
 
     const int total = (int)diamondsState.displayOrder.size();
@@ -1166,6 +1200,7 @@ static void Diamonds_OnConnectionChanged(HWND hWnd) {
         diamondsState.dirty = false;
         ListView_SetItemCountEx(hList, 0, LVSICF_NOINVALIDATEALL);
         InvalidateRect(hList, NULL, FALSE);
+        Diamonds_UpdateImbalanceColumnVisibility(hWnd);
         Diamonds_UpdateAnyButton(hWnd);
     }
     RECT rc;
@@ -1202,7 +1237,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         LVCOLUMNA lvc = {};
         lvc.mask = LVCF_WIDTH | LVCF_TEXT | LVCF_FMT;
         for (int i = 0; i < DCOL_COUNT; ++i) {
-            lvc.cx      = diamondCols[i].width;
+            lvc.cx      = (i == DCOL_IMBALANCE) ? 0 : diamondCols[i].width;
             lvc.pszText = (LPSTR)diamondCols[i].header;
             lvc.fmt     = diamondCols[i].fmt;
             ListView_InsertColumn(hList, i, &lvc);
@@ -1847,6 +1882,15 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
 
                         return TwoLine(cd, upText.c_str(), upColor, downText.c_str(), downColor);
                     }
+                    if (cd->iSubItem == DCOL_IMBALANCE) {
+                        double val = cacheRow.imbalance;
+                        if      (val > 0.0) cd->clrText = COINS_CLR_GREEN;
+                        else if (val < 0.0) cd->clrText = COINS_CLR_RED;
+                        else                cd->clrText = ThemeText();
+                        if (darkMode) cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
+                        SelectObject(cd->nmcd.hdc, hFont11ptbold.get());
+                        return CDRF_NEWFONT;
+                    }
                     if (cd->iSubItem == DCOL_DIV_YIELD || cd->iSubItem == DCOL_DIV_DATE  ||  cd->iSubItem == DCOL_DIV_AMT || cd->iSubItem == DCOL_ANNUAL_DIV) {
                         cd->clrText = COINS_CLR_PURPLE;
                         if (darkMode) cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
@@ -1939,6 +1983,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         diamondsState.pnlToken.reset();
         diamondsState.alertsToken.reset();
         diamondsState.checkboxesVisible = false;
+        diamondsState.imbalancesVisible = false;
         diamondsState.viewSelectionEnabled = 0;
         diamondsState.dataCache.clear();
         diamondsState.dirtyMarket.clear();
