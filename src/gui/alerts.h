@@ -455,6 +455,14 @@ LRESULT CALLBACK WndProcAlertNotification(HWND hWnd, UINT message, WPARAM wParam
             AlertPopupData* data = (AlertPopupData*)cs->lpCreateParams;
             SetWindowLongPtr(hWnd, GWLP_USERDATA, (LONG_PTR)data);
 
+            int popupH = data->comment.empty() ? 127 : 167;
+            SetWindowPos(hWnd, NULL, 0, 0, 300, popupH,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT clientRect{};
+            GetClientRect(hWnd, &clientRect);
+            const int buttonHeight = 22;
+            const int buttonY = clientRect.bottom - buttonHeight - 8;
+
             // Message text
             Ctl(hWnd, "STATIC", data->symbol.c_str(),
                 WS_CHILD | WS_VISIBLE | SS_CENTER,
@@ -471,23 +479,20 @@ LRESULT CALLBACK WndProcAlertNotification(HWND hWnd, UINT message, WPARAM wParam
             // Buttons
             Ctl(hWnd, "BUTTON", "Keep",
                 WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_OWNERDRAW,
-                0, 75, (300 / 3) - 8, 22, ID_ALERT_KEEP_BTN, hFont11pt.get());
+                0, buttonY, (300 / 3) - 8, buttonHeight, ID_ALERT_KEEP_BTN, hFont11pt.get());
 
             Ctl(hWnd, "BUTTON", "Edit",
                 WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_OWNERDRAW,
-                (300 / 3), 75, (300 / 3) - 8, 22, ID_ALERT_EDIT_BTN, hFont11pt.get());
+                (300 / 3), buttonY, (300 / 3) - 8, buttonHeight, ID_ALERT_EDIT_BTN, hFont11pt.get());
             
             Ctl(hWnd, "BUTTON", "Delete",
                 WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_OWNERDRAW,
-                (300 / 3) * 2, 75, (300 / 3) - 8, 22, ID_ALERT_DELETE_BTN, hFont11pt.get());
+                (300 / 3) * 2, buttonY, (300 / 3) - 8, buttonHeight, ID_ALERT_DELETE_BTN, hFont11pt.get());
 
-            int popupH = data->comment.empty() ? 127 : 167;
-            SetWindowPos(hWnd, NULL, 0, 0, 300, popupH,
-                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             if (!data->comment.empty()) {
                 HWND hComment = CreateWindowExW(0, L"STATIC", L"",
-                    WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
-                    10, 104, 270, 36, hWnd, (HMENU)ID_ALERT_COMMENT, cs->hInstance, NULL);
+                    WS_CHILD | WS_VISIBLE | SS_CENTER | SS_NOPREFIX,
+                    10, buttonY - 40, 270, 36, hWnd, (HMENU)ID_ALERT_COMMENT, cs->hInstance, NULL);
                 try {
                     std::wstring wide = StringToWide(data->comment);
                     SetWindowTextW(hComment, wide.c_str());
