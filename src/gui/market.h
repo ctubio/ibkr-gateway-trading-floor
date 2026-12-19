@@ -438,11 +438,11 @@ static void Market_TsColumnWidths(int tsW, int splitThick, int& leftW, int& righ
 }
 
 // ── Layout ────────────────────────────────────────────────────────────────────
-// Positions every editable-order row directly below hTsList, within the same
+// Positions every editable-order row directly above hTsList, within the same
 // column (panelX/panelW match hTsList's x/width). Called from Market_Layout()
 // whenever the row count or window size may have changed, including from
 // OrderBar_Show()/Market_Layout_HideBar(), since those change ORDER_BAR_H and
-// therefore bodyH/panelTop too.
+// therefore bodyY/bodyH too.
 static void Market_LayoutOrderRows(TsState* state, int panelX, int panelTop, int panelW) {
     const int editH      = 37;
     const int gap        = 4;
@@ -451,10 +451,10 @@ static void Market_LayoutOrderRows(TsState* state, int panelX, int panelTop, int
 
     int totalEditsW = panelW - gap;
     if (totalEditsW < 20) totalEditsW = 20;
-    int priceW = totalEditsW / 2;
-    int qtyW   = totalEditsW - priceW;
-    int priceX = panelX;
-    int qtyX   = priceX + priceW + gap;
+    int qtyW   = totalEditsW / 2;
+    int priceW = totalEditsW - qtyW;
+    int qtyX   = panelX;
+    int priceX = qtyX + qtyW + gap;
 
     int hintW    = std::max(65, qtyW / 2 - 6);
 
@@ -463,18 +463,18 @@ static void Market_LayoutOrderRows(TsState* state, int panelX, int panelTop, int
         int rowTop = panelTop + (int)i * MARKET_ORDER_ROW_H;
         int editY  = rowTop + (MARKET_ORDER_ROW_H - editH) / 2;
 
-        if (row.hPriceEdit)
-            SetWindowPos(row.hPriceEdit, NULL, priceX, editY, priceW - 4, editH, SWP_NOZORDER | SWP_NOACTIVATE);
-
         bool showQty = !row.partialFill;
         if (row.hQtyEdit) {
-            SetWindowPos(row.hQtyEdit, NULL, qtyX - 4, editY, qtyW + 4, editH, SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(row.hQtyEdit, NULL, qtyX, editY, qtyW - 4, editH, SWP_NOZORDER | SWP_NOACTIVATE);
             ShowWindow(row.hQtyEdit, showQty ? SW_SHOW : SW_HIDE);
         }
         if (row.hQtyTifLabel)
             SetWindowPos(row.hQtyTifLabel, NULL, qtyX + hintMargin, editY + 2, hintW, hintH, SWP_NOZORDER | SWP_NOACTIVATE);
         if (row.hTotalLabel)
             SetWindowPos(row.hTotalLabel, NULL, qtyX + hintMargin, editY + editH - hintH - 2, hintW, hintH, SWP_NOZORDER | SWP_NOACTIVATE);
+
+        if (row.hPriceEdit)
+            SetWindowPos(row.hPriceEdit, NULL, priceX - 4, editY, priceW + 4, editH, SWP_NOZORDER | SWP_NOACTIVATE);
 
         CenterEditText(row.hPriceEdit);
         if (showQty) CenterEditText(row.hQtyEdit);
@@ -488,8 +488,8 @@ static void Market_Layout(HWND hWnd, TsState* state, bool layoutOrderControls = 
     RECT rc; GetClientRect(hWnd, &rc);
 
     const int hdrH  = Caption_H(hWnd) + HEADER_H;
-    const int bodyY = hdrH;
     const int barH  = (state->orderBarVisible) ? ORDER_BAR_H / (state->compactBar() ? 2 : 1) : 0;
+    const int bodyY = hdrH + barH;
     const int bodyH = rc.bottom - hdrH - barH;
     const int bodyW = rc.right;
 
@@ -507,6 +507,7 @@ static void Market_Layout(HWND hWnd, TsState* state, bool layoutOrderControls = 
     Market_TsColumnWidths(tsW, splitThick, leftW, rightW);
 
     int ordersPanelH = (int)state->orderRows.size() * MARKET_ORDER_ROW_H;
+    int tsTopY  = bodyY + ordersPanelH;
 
     int topH    = std::max(0, (int)(bodyH * state->splitY) - (splitThick / 2) - (ordersPanelH / 2));
     int botH    = std::max(0, bodyH - topH - splitThick - ordersPanelH);
@@ -520,15 +521,15 @@ static void Market_Layout(HWND hWnd, TsState* state, bool layoutOrderControls = 
     HDWP deferPos = BeginDeferWindowPos(5);
     if (deferPos) deferPos = DeferWindowPos(deferPos, state->hL2List, NULL, 0, bodyY, L2_W, leftTopH, deferFlags);
     if (deferPos) deferPos = DeferWindowPos(deferPos, state->hExecList, NULL, 0, bodyY + leftTopH + splitThick, L2_W, leftBotH, deferFlags);
-    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsList, NULL, tsX, bodyY, leftW, tsListH, deferFlags);
-    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsListF100, NULL, tsX + leftW + splitThick, bodyY, rightW, topH, deferFlags);
-    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsListF1000, NULL, tsX + leftW + splitThick, bodyY + topH + splitThick, rightW, botH, deferFlags);
+    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsList, NULL, tsX, tsTopY, leftW, tsListH, deferFlags);
+    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsListF100, NULL, tsX + leftW + splitThick, tsTopY, rightW, topH, deferFlags);
+    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsListF1000, NULL, tsX + leftW + splitThick, tsTopY + topH + splitThick, rightW, botH, deferFlags);
     if (!deferPos || !EndDeferWindowPos(deferPos)) {
         MoveWindow(state->hL2List,      0, bodyY,                     L2_W, leftTopH, TRUE);
         MoveWindow(state->hExecList,    0, bodyY + leftTopH + splitThick, L2_W, leftBotH, TRUE);
-        MoveWindow(state->hTsList,      tsX, bodyY,                    leftW, tsListH, TRUE);
-        MoveWindow(state->hTsListF100,  tsX + leftW + splitThick, bodyY, rightW, topH, TRUE);
-        MoveWindow(state->hTsListF1000, tsX + leftW + splitThick, bodyY + topH + splitThick, rightW, botH, TRUE);
+        MoveWindow(state->hTsList,      tsX, tsTopY,                  leftW, tsListH, TRUE);
+        MoveWindow(state->hTsListF100,  tsX + leftW + splitThick, tsTopY, rightW, topH, TRUE);
+        MoveWindow(state->hTsListF1000, tsX + leftW + splitThick, tsTopY + topH + splitThick, rightW, botH, TRUE);
     }
 
     // LVS_NOSCROLL doesn't reliably clear an already-shown scrollbar after a
@@ -558,18 +559,20 @@ static void Market_Layout(HWND hWnd, TsState* state, bool layoutOrderControls = 
     }
 
     if (layoutOrderControls) {
-        Market_LayoutOrderRows(state, tsX, bodyY + tsListH, leftW + rightW);
+        Market_LayoutOrderRows(state, tsX, bodyY, leftW + rightW);
     } else {
         return;
     }
 
     // ── Order entry bar ───────────────────────────────────────────────────────
     if (state->hOrderLabel && state->hOrderPrice && state->hOrderStopPrice && state->hOrderProfitPrice && state->hOrderQty) {
-        const int m    = 8;
-        int BAR_H = (state->compactBar() ? ORDER_BAR_H / 2 : ORDER_BAR_H);
-        const int editH = (BAR_H - 6) / (state->compactBar() ? 1 : 2);
-        const int editY = rc.bottom - 1 - BAR_H + (BAR_H - editH * (state->compactBar() ? 1 : 2)) / 2;
-        const int lblY  = rc.bottom - BAR_H + (BAR_H - 18) / 2;
+        const int m       = 8;
+        int BAR_H         = (state->compactBar() ? ORDER_BAR_H / 2 : ORDER_BAR_H);
+        const int barRows = state->compactBar() ? 1 : 2;
+        const int editH   = (BAR_H - 6) / barRows;
+        const int editGap = state->compactBar() ? 0 : 4;
+        const int editY   = hdrH + (BAR_H - (editH * barRows + editGap)) / 2;
+        const int lblY    = hdrH + (BAR_H - 18) / 2;
         const int lblW = 25;
         const int priceW = 180;
         const int startX = rc.right - (priceW * 2) - m;
@@ -581,14 +584,17 @@ static void Market_Layout(HWND hWnd, TsState* state, bool layoutOrderControls = 
         const int hintW = std::max(40, priceW / 2 - 6);
         const int hintMargin = 4;
 
-        SetWindowPos(state->hOrderLabel,       NULL, m - 3,                       lblY,   lblW,    18, SWP_NOZORDER | SWP_NOACTIVATE);
-        SetWindowPos(state->hOrderPrice,       NULL, startX,                      editY, priceW, editH, SWP_NOZORDER | SWP_NOACTIVATE);
-        SetWindowPos(state->hOrderQty,         NULL, startX + priceW + m,         editY,  priceW, editH, SWP_NOZORDER | SWP_NOACTIVATE);
+        const int qtyX   = startX;
+        const int priceX = startX + priceW + m;
+
+        SetWindowPos(state->hOrderLabel,       NULL, m - 3,  lblY,  lblW,   18,    SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(state->hOrderQty,         NULL, qtyX,   editY, priceW, editH, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(state->hOrderPrice,       NULL, priceX, editY, priceW, editH, SWP_NOZORDER | SWP_NOACTIVATE);
 
         // Qty input: notional value (price × qty), bottom-right hint, always
         // visible since the Qty input itself is always shown (overnight or not).
-        SetWindowPos(state->hTotalLabel, NULL, startX + priceW + m + priceW - hintW - hintMargin, editY + editH - hint1H - 2, hintW, hint1H, SWP_NOZORDER | SWP_NOACTIVATE);
-        SetWindowPos(state->hTotalQtyLabel, NULL, startX + priceW + m + priceW - hintW - hintMargin, editY + editH - hint2H - 2, hintW, hint1H, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(state->hTotalLabel,    NULL, qtyX + priceW - hintW - hintMargin, editY + editH - hint1H - 2, hintW, hint1H, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(state->hTotalQtyLabel, NULL, qtyX + priceW - hintW - hintMargin, editY + editH - hint2H - 2, hintW, hint1H, SWP_NOZORDER | SWP_NOACTIVATE);
 
         if (!state->compactBar()) {
             const int stopY = editY + editH + 4;
@@ -596,11 +602,11 @@ static void Market_Layout(HWND hWnd, TsState* state, bool layoutOrderControls = 
             SetWindowPos(state->hOrderProfitPrice, NULL, startX + priceW + m, stopY, priceW, editH, SWP_NOZORDER | SWP_NOACTIVATE);
 
             // Price input: loss (bottom-left) / profit (bottom-right)
-            SetWindowPos(state->hProfitLossPercentLabel, NULL, startX + hintMargin, editY + editH - hint2H - 2, hintW, hint2H, SWP_NOZORDER | SWP_NOACTIVATE);
-            SetWindowPos(state->hProfitLossValueLabel, NULL, startX + priceW - hintW - hintMargin, editY + editH - hint2H - 2, hintW, hint2H, SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(state->hProfitLossPercentLabel, NULL, priceX + hintMargin, editY + editH - hint2H - 2, hintW, hint2H, SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(state->hProfitLossValueLabel, NULL, priceX + priceW - hintW - hintMargin, editY + editH - hint2H - 2, hintW, hint2H, SWP_NOZORDER | SWP_NOACTIVATE);
 
             // Qty input: sizing at target risk (bottom-left)
-            SetWindowPos(state->hOptQtyLabel, NULL, startX + priceW + m + hintMargin, editY + editH - hint1H - 2, hintW, hint1H, SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(state->hOptQtyLabel, NULL, qtyX + hintMargin, editY + editH - hint1H - 2, hintW, hint1H, SWP_NOZORDER | SWP_NOACTIVATE);
 
             // Stop input: stop distance at target risk (bottom-right)
             SetWindowPos(state->hOptStopLabel, NULL, startX + priceW - hintW - hintMargin, stopY + editH - hint1H - 2, hintW, hint1H, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1227,21 +1233,25 @@ LRESULT CALLBACK WndProcTsSearch(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
     return HandleCommonMessages(hWnd, message, wParam, lParam);
 }
 
+// Height of the order entry bar when visible (0 otherwise).
+static int Market_OrderBarH(const TsState* state) {
+    return (state && state->orderBarVisible)
+        ? ORDER_BAR_H / (state->compactBar() ? 2 : 1)
+        : 0;
+}
+
 // Height of the body area (Level 2 / T&S / Executions), identical to the
 // bodyH that Market_Layout() uses. Shared so splitter hit-testing and drag
 // math always agree with where the splitters are actually drawn.
 static int Market_BodyH(HWND hWnd, const TsState* state) {
     RECT rc; GetClientRect(hWnd, &rc);
     const int hdrH = Caption_H(hWnd) + HEADER_H;
-    const int barH = (state && state->orderBarVisible)
-                   ? ORDER_BAR_H / (state->compactBar() ? 2 : 1)
-                   : 0;
-    return rc.bottom - hdrH - barH;
+    return rc.bottom - hdrH - Market_OrderBarH(state);
 }
 
-// Vertical space taken by the editable-order rows under hTsList. Market_Layout
-// subtracts half of it from the right-column splitter position, so hit-testing
-// and dragging must do the same. Does not affect the left (L2/Exec) splitter.
+// Vertical space taken by the editable-order rows above hTsList. Market_Layout
+// places the T&S lists below them and subtracts half of it from F100's height,
+// so hit-testing and dragging must match. Does not affect the left (L2/Exec) splitter.
 static int Market_OrdersPanelH(const TsState* state) {
     return state ? (int)state->orderRows.size() * MARKET_ORDER_ROW_H : 0;
 }
@@ -1249,10 +1259,11 @@ static int Market_OrdersPanelH(const TsState* state) {
 static int HitTestSplitter(HWND hWnd, TsState* state, int x, int y) {
     RECT rc; GetClientRect(hWnd, &rc);
     const int capH       = Caption_H(hWnd);
+    const int barH       = Market_OrderBarH(state);
     const int bodyH      = Market_BodyH(hWnd, state);
     const int splitThick = 4;
 
-    int relY = y - capH - HEADER_H;
+    int relY = y - capH - HEADER_H - barH;
     if (relY < 0 || relY > bodyH) return 0;
 
     // Left column (L2 / Executions) splitter, x within [0, L2_W)
@@ -1271,9 +1282,10 @@ static int HitTestSplitter(HWND hWnd, TsState* state, int x, int y) {
 
     int leftW = 0, rightW = 0;
     Market_TsColumnWidths(tsW, splitThick, leftW, rightW);
-    int rightSplitYPos = (int)(bodyH * state->splitY) - Market_OrdersPanelH(state) / 2;
+    const int ordersPanelH = Market_OrdersPanelH(state);
+    int rightSplitYPos = ordersPanelH + (int)(bodyH * state->splitY) - ordersPanelH / 2;
 
-    if (relX >= leftW + splitThick && relY >= rightSplitYPos - splitThick && relY <= rightSplitYPos + splitThick)
+    if (relX >= leftW + splitThick && relY >= ordersPanelH && relY >= rightSplitYPos - splitThick && relY <= rightSplitYPos + splitThick)
         return 1;
 
     return 0;
@@ -2602,8 +2614,9 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
     case WM_MOUSEMOVE: {
         if (state && state->dragMode != 0) {
             const int capH  = Caption_H(hWnd);
+            const int barH  = Market_OrderBarH(state);
             const int bodyH = Market_BodyH(hWnd, state);
-            int y = (short)HIWORD(lParam) - capH - HEADER_H;
+            int y = (short)HIWORD(lParam) - capH - HEADER_H - barH;
 
             auto toFraction = [&](int yPos) -> float {
                 float f = (bodyH > 0) ? (float)yPos / (float)bodyH : 0.5f;
@@ -2611,14 +2624,14 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
             };
 
             if (state->dragMode == 1)
-                state->splitY     = toFraction(y + Market_OrdersPanelH(state) / 2);
+                state->splitY     = toFraction(y - Market_OrdersPanelH(state) / 2);
             else if (state->dragMode == 2)
                 state->splitYExec = toFraction(y);
 
             Market_Layout(hWnd, state, false);
             RECT bodyRc;
             GetClientRect(hWnd, &bodyRc);
-            bodyRc.top = Caption_H(hWnd) + HEADER_H;
+            bodyRc.top = Caption_H(hWnd) + HEADER_H + barH;
             InvalidateRect(hWnd, &bodyRc, FALSE);
         }
         break;
