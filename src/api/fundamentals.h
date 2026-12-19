@@ -118,8 +118,8 @@ static void Fundamentals_Analyze(HWND hWnd, const std::string& rawSymbol) {
                         "View Fundamentals", "fundamentals analysis");
 }
 
-// Diamonds context menu "Edit Alerts by Fundamentals" -> POST /hooks/alerts
+// Diamonds context menu "Set Alerts from Fundamentals" -> POST /hooks/alerts
 static void Fundamentals_EditAlerts(HWND hWnd, const std::string& rawSymbol) {
     OpenClaw_PostSymbol(hWnd, rawSymbol, OPENCLAW_ALERTS_HOOK_PATH,
-                        "Edit Alerts by Fundamentals", "alerts analysis");
+                        "Set Alerts from Fundamentals", "alerts analysis");
 }
