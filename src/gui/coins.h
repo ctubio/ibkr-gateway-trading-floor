@@ -189,8 +189,7 @@ static double Coins_CalcNetLiquidation(const std::map<std::string, std::string>&
                 if (px > 0.0) delta += item.shares * (px - item.price);
             }
             const double predicted = base.apiValue + delta * rate;
-            LogDebug(std::format("NetLiq calc check: predicted {:.2f} vs API {:.2f} (err {:+.2f})",
-                                 predicted, apiValue, predicted - apiValue));
+            // LogDebug(std::format("NetLiq calc check: predicted {:.2f} vs API {:.2f} (err {:+.2f})", predicted, apiValue, predicted - apiValue));
         }
         base = CoinsState::NetLiqBaseline{};
         base.valid = true;

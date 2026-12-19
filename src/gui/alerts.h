@@ -313,7 +313,7 @@ LRESULT CALLBACK WndProcAlertsEditor(HWND hWnd, UINT message, WPARAM wParam, LPA
 void StartAlertEditor(const std::string& symbol, int conId, double price) {
     HWND hWnd = StartGenericWindow(ALERTS_EDITOR_CLASS_NAME, "Edit Alerts", L"TWSAPIClientTradingFloor.Alerts", 530, 135);
     if (hWnd) {
-        RECT rect = { 0, 0, 506, 96 };
+        RECT rect = { 0, 0, 506, 101 };
         AdjustWindowRectEx(&rect,
                            GetWindowLong(hWnd, GWL_STYLE),
                            FALSE,
