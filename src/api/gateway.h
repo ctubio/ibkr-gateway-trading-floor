@@ -120,6 +120,7 @@ struct AlertPopupData {
     double price;
     int conId;
     bool isUp;
+    std::string comment;
 };
 
 // ─── Colors ───────────────────────────────────────────────────────────────────
@@ -192,6 +193,8 @@ public:
         int conId = 0;
         double up = 0.0;
         double down = 0.0;
+        std::string upComment;
+        std::string downComment;
     };
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 

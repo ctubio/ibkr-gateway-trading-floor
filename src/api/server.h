@@ -1376,10 +1376,14 @@ struct AlertFieldValue {
     AlertAction action = AlertAction::Keep;
     std::string text;
 };
+struct AlertEntryValue {
+    AlertFieldValue price;
+    AlertFieldValue comment;
+};
 
 // Field absent -> Keep. null or "" -> Clear. Positive number / numeric string -> Set.
-static bool ParseAlertField(const json& j, const char* name, AlertFieldValue& out, std::string& error) {
-    auto it = j.find(name);
+static bool ParseAlertField(const json& j, const char* key, const std::string& label, AlertFieldValue& out, std::string& error) {
+    auto it = j.find(key);
     if (it == j.end()) return true;
 
     if (it->is_null()) { out.action = AlertAction::Clear; return true; }
@@ -1395,20 +1399,77 @@ static bool ParseAlertField(const json& j, const char* name, AlertFieldValue& ou
         if (s.empty()) { out.action = AlertAction::Clear; return true; }
         auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
         if (ec != std::errc{} || ptr != s.data() + s.size()) {
-            error = std::string("'") + name + "' is not a valid number";
+            error = "'" + label + "' is not a valid number";
             return false;
         }
     } else {
-        error = std::string("'") + name + "' must be a number, a numeric string, null or \"\"";
+        error = "'" + label + "' must be a number, a numeric string, null or \"\"";
         return false;
     }
 
     if (!std::isfinite(value) || value <= 0.0) {
-        error = std::string("'") + name + "' must be greater than 0 (or empty/null to delete it)";
+        error = "'" + label + "' must be greater than 0 (or empty/null to delete it)";
         return false;
     }
     out.action = AlertAction::Set;
     out.text = std::format("{}", value);
+    return true;
+}
+
+static bool ParseAlertCommentField(const json& j, const char* key, const std::string& label, AlertFieldValue& out, std::string& error) {
+    auto it = j.find(key);
+    if (it == j.end()) return true;
+    if (it->is_null()) {
+        out.action = AlertAction::Clear;
+        return true;
+    }
+    if (!it->is_string()) {
+        error = "'" + label + "' must be a string, null or \"\"";
+        return false;
+    }
+
+    std::string comment = it->get<std::string>();
+    for (char& c : comment) {
+        if (c == '\r' || c == '\n') c = ' ';
+    }
+    const size_t b = comment.find_first_not_of(" \t");
+    const size_t e = comment.find_last_not_of(" \t");
+    comment = b == std::string::npos ? std::string() : comment.substr(b, e - b + 1);
+    if (comment.empty()) {
+        out.action = AlertAction::Clear;
+        return true;
+    }
+    if (comment.size() > ALERT_COMMENT_MAX_BYTES) {
+        error = "'" + label + "' exceeds " +
+                std::to_string(ALERT_COMMENT_MAX_BYTES) + " bytes";
+        return false;
+    }
+    out.action = AlertAction::Set;
+    out.text = std::move(comment);
+    return true;
+}
+
+// Side absent -> Keep both. null -> Clear both. Object -> parse "price" and/or "comment".
+static bool ParseAlertObject(const json& j, const char* name, AlertEntryValue& out, std::string& error) {
+    auto it = j.find(name);
+    if (it == j.end()) return true;
+    if (it->is_null()) {
+        out.price.action = AlertAction::Clear;
+        out.comment.action = AlertAction::Clear;
+        return true;
+    }
+    if (!it->is_object()) {
+        error = std::string("'") + name + "' must be an object with 'price' and/or 'comment', or null";
+        return false;
+    }
+    const std::string prefix = std::string(name) + ".";
+    if (!ParseAlertField(*it, "price", prefix + "price", out.price, error) ||
+        !ParseAlertCommentField(*it, "comment", prefix + "comment", out.comment, error))
+        return false;
+    if (out.price.action == AlertAction::Keep && out.comment.action == AlertAction::Keep) {
+        error = std::string("'") + name + "' must provide 'price' and/or 'comment' (or null to delete)";
+        return false;
+    }
     return true;
 }
 
@@ -1420,7 +1481,8 @@ static std::string HttpExtractBody(const std::string& raw) {
 }
 
 // POST /alerts
-// Body: {"symbol":"AAPL","up":210.5,"down":""}   (optional "conId")
+// Body: {"symbol":"AAPL","up":{"price":210.5,"comment":"breakout"},"down":{"price":190.0,"comment":"stop"}}
+// (optional "conId"; pass null for "up"/"down" or ""/null for "price"/"comment" to clear)
 static std::string HandlePostAlerts(const std::string& body) {
     auto bad = [](const std::string& msg) {
         return MakeHttpResponse(400, "Bad Request", json{{"error", msg}}.dump());
@@ -1440,12 +1502,14 @@ static std::string HandlePostAlerts(const std::string& body) {
         c = static_cast<char>(std::toupper(v));
     }
 
-    AlertFieldValue up, down;
+    AlertEntryValue up, down;
     std::string error;
-    if (!ParseAlertField(j, "up", up, error) || !ParseAlertField(j, "down", down, error))
+    if (!ParseAlertObject(j, "up", up, error) ||
+        !ParseAlertObject(j, "down", down, error))
         return bad(error);
-    if (up.action == AlertAction::Keep && down.action == AlertAction::Keep)
-        return bad("provide at least one of 'up' or 'down' (use \"\" or null to delete)");
+    if (up.price.action == AlertAction::Keep && up.comment.action == AlertAction::Keep &&
+        down.price.action == AlertAction::Keep && down.comment.action == AlertAction::Keep)
+        return bad("provide at least one of 'up' or 'down' as {\"price\":...,\"comment\":...} (or null to delete)");
 
     // ── Resolve conId ─────────────────────────────────────────────────────────
     int conId = 0;
@@ -1472,14 +1536,24 @@ static std::string HandlePostAlerts(const std::string& body) {
 
     // ── Merge with stored values and save (same storage as the Alert Editor) ──
     static std::mutex alertsMutex;
-    std::string upStr, downStr;
+    std::string upStr, downStr, upCommentStr, downCommentStr;
     {
         std::lock_guard<std::mutex> lock(alertsMutex);
-        Settings_Alerts_Load(symbol, conId, upStr, downStr);
-        if (up.action == AlertAction::Set)        upStr = up.text;
-        else if (up.action == AlertAction::Clear) upStr.clear();
-        if (down.action == AlertAction::Set)        downStr = down.text;
-        else if (down.action == AlertAction::Clear) downStr.clear();
+        Settings_Alerts_Load(symbol, conId, upStr, downStr, upCommentStr, downCommentStr);
+        if (up.price.action == AlertAction::Set)          upStr = up.price.text;
+        else if (up.price.action == AlertAction::Clear)   upStr.clear();
+        if (down.price.action == AlertAction::Set)        downStr = down.price.text;
+        else if (down.price.action == AlertAction::Clear) downStr.clear();
+        if (up.comment.action == AlertAction::Set)        upCommentStr = up.comment.text;
+        else if (up.comment.action == AlertAction::Clear) upCommentStr.clear();
+        if (down.comment.action == AlertAction::Set)        downCommentStr = down.comment.text;
+        else if (down.comment.action == AlertAction::Clear) downCommentStr.clear();
+        if (up.comment.action == AlertAction::Set && upStr.empty())
+            return bad("'up.comment' requires an 'up.price'");
+        if (down.comment.action == AlertAction::Set && downStr.empty())
+            return bad("'down.comment' requires a 'down.price'");
+        if (upStr.empty()) upCommentStr.clear();
+        if (downStr.empty()) downCommentStr.clear();
         if (!upStr.empty() && !downStr.empty()) {
             double upValue = 0.0, downValue = 0.0;
             const auto [upEnd, upError] = std::from_chars(
@@ -1491,19 +1565,27 @@ static std::string HandlePostAlerts(const std::string& body) {
                 !std::isfinite(upValue) || !std::isfinite(downValue))
                 return bad("stored alert values must be valid numbers");
             if (upValue <= downValue)
-                return bad("'up' must be greater than 'down'");
+                return bad("'up.price' must be greater than 'down.price'");
         }
-        Settings_Alerts_Save(symbol, conId, upStr, downStr);
+        Settings_Alerts_Save(symbol, conId, upStr, downStr, upCommentStr, downCommentStr);
     }
 
     UiDispatcher::instance().post([conId] { Alerts_NotifyChanged(conId); });
+
+    auto makeAlertJson = [](const std::string& priceStr, const std::string& commentStr) -> json {
+        if (priceStr.empty()) return json(nullptr);
+        return json{
+            {"price", std::atof(priceStr.c_str())},
+            {"comment", commentStr.empty() ? json(nullptr) : json(commentStr)}
+        };
+    };
 
     json resp;
     resp["status"] = "ok";
     resp["symbol"] = symbol;
     resp["conId"]  = conId;
-    resp["up"]     = upStr.empty()   ? json(nullptr) : json(std::atof(upStr.c_str()));
-    resp["down"]   = downStr.empty() ? json(nullptr) : json(std::atof(downStr.c_str()));
+    resp["up"]     = makeAlertJson(upStr, upCommentStr);
+    resp["down"]   = makeAlertJson(downStr, downCommentStr);
     return MakeOk(resp.dump());
 }
 

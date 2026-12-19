@@ -56,6 +56,8 @@ struct CoreState {
         std::string symbol;
         double up = 0.0;
         double down = 0.0;
+        std::string upComment;
+        std::string downComment;
         bool firedUp = false;
         bool firedDown = false;
     };

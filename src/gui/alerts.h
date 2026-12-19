@@ -14,11 +14,14 @@
 
 #define ID_ALERTS_UP_EDIT    5301
 #define ID_ALERTS_DOWN_EDIT  5302
+#define ID_ALERTS_UP_COMMENT_EDIT    5303
+#define ID_ALERTS_DOWN_COMMENT_EDIT  5304
 
 #define ID_ALERT_EDIT_BTN   5401
 #define ID_ALERT_KEEP_BTN   5402
 #define ID_ALERT_DELETE_BTN 5403
 #define ID_ALERT_SYMBOL     5404
+#define ID_ALERT_COMMENT    5405
 
 #define IDT_SCREEN_FLASH_TIMER 5450
 
@@ -42,6 +45,8 @@ static void Alerts_Reload(int resetConId = 0) {
         alert.conId = entry.conId;
         alert.up = std::atof(entry.upStr.c_str());
         alert.down = std::atof(entry.downStr.c_str());
+        alert.upComment = entry.upComment;
+        alert.downComment = entry.downComment;
         alerts.push_back(std::move(alert));
     }
     api().setPriceAlerts(alerts, resetConId);
@@ -50,6 +55,44 @@ static void Alerts_Reload(int resetConId = 0) {
 static void Alerts_NotifyChanged(int conId) {
     Alerts_Reload(conId);
     api().model().markDirty(Topic::Alerts);
+}
+
+static std::string AlertComment_Normalize(std::string comment) {
+    for (char& c : comment) {
+        if (c == '\r' || c == '\n') c = ' ';
+    }
+    const size_t b = comment.find_first_not_of(" \t");
+    const size_t e = comment.find_last_not_of(" \t");
+    if (b == std::string::npos) return "";
+    comment = comment.substr(b, e - b + 1);
+    if (comment.size() > ALERT_COMMENT_MAX_BYTES) {
+        comment.resize(ALERT_COMMENT_MAX_BYTES);
+        while (!comment.empty() && (static_cast<unsigned char>(comment.back()) & 0xC0) == 0x80)
+            comment.pop_back();
+    }
+    return comment;
+}
+
+static std::string AlertComment_Get(HWND edit) {
+    if (!edit) return "";
+    try {
+        const int len = GetWindowTextLengthW(edit);
+        std::wstring wide(static_cast<size_t>(len), L'\0');
+        if (GetWindowTextW(edit, wide.data(), len + 1) == 0) return "";
+        return AlertComment_Normalize(WideToString(wide));
+    } catch (...) {
+        return "";
+    }
+}
+
+static void AlertComment_Set(HWND edit, const std::string& utf8) {
+    if (!edit) return;
+    try {
+        std::wstring wide = StringToWide(AlertComment_Normalize(utf8));
+        SetWindowTextW(edit, wide.c_str());
+    } catch (...) {
+        SetWindowTextW(edit, L"");
+    }
 }
 
 // (Re)loads the popup for `symbol` and `conId`: updates the title and both edit fields
@@ -68,15 +111,21 @@ static void AlertEditor_Populate(HWND hWnd, const std::string& symbol, int conId
 
     SetWindowTextA(hWnd, std::format("{} {:.4g} @ {:.2f}", symbol, shares, price).c_str());
 
-    std::string upStr, downStr;
-    Settings_Alerts_Load(symbol, conId, upStr, downStr);
+    std::string upStr, downStr, upComment, downComment;
+    Settings_Alerts_Load(symbol, conId, upStr, downStr, upComment, downComment);
 
     HWND hUp   = GetDlgItem(hWnd, ID_ALERTS_UP_EDIT);
     HWND hDown = GetDlgItem(hWnd, ID_ALERTS_DOWN_EDIT);
+    HWND hUpComment = GetDlgItem(hWnd, ID_ALERTS_UP_COMMENT_EDIT);
+    HWND hDownComment = GetDlgItem(hWnd, ID_ALERTS_DOWN_COMMENT_EDIT);
     if (hUp)   SetWindowTextA(hUp,   upStr.c_str());
     if (hDown) SetWindowTextA(hDown, downStr.c_str());
+    AlertComment_Set(hUpComment, upComment);
+    AlertComment_Set(hDownComment, downComment);
     CenterEditText(hUp);
     CenterEditText(hDown);
+    CenterEditText(hUpComment);
+    CenterEditText(hDownComment);
 
     if (hUp) {
         SetForegroundWindow(hWnd);
@@ -91,9 +140,13 @@ static void AlertEditor_Populate(HWND hWnd, const std::string& symbol, int conId
 static void AlertEditor_SaveAndClose(HWND hWnd) {
     HWND hUp   = GetDlgItem(hWnd, ID_ALERTS_UP_EDIT);
     HWND hDown = GetDlgItem(hWnd, ID_ALERTS_DOWN_EDIT);
+    HWND hUpComment = GetDlgItem(hWnd, ID_ALERTS_UP_COMMENT_EDIT);
+    HWND hDownComment = GetDlgItem(hWnd, ID_ALERTS_DOWN_COMMENT_EDIT);
 
     std::string upText = EditText(hUp);
     std::string downText = EditText(hDown);
+    std::string upComment = AlertComment_Get(hUpComment);
+    std::string downComment = AlertComment_Get(hDownComment);
 
     auto trim = [](std::string s) -> std::string {
         size_t b = s.find_first_not_of(" \t\r\n");
@@ -104,7 +157,8 @@ static void AlertEditor_SaveAndClose(HWND hWnd) {
     std::string downStr = trim(std::move(downText));
 
     if (!alertsEditState.symbol.empty() && alertsEditState.conId > 0) {
-        Settings_Alerts_Save(alertsEditState.symbol, alertsEditState.conId, upStr, downStr);
+        Settings_Alerts_Save(alertsEditState.symbol, alertsEditState.conId,
+                             upStr, downStr, upComment, downComment);
         Alerts_NotifyChanged(alertsEditState.conId);
 
     }
@@ -160,6 +214,39 @@ static LRESULT CALLBACK AlertEditor_KeySubclassProc(HWND hCtrl, UINT msg, WPARAM
     return DefSubclassProc(hCtrl, msg, wParam, lParam);
 }
 
+static LRESULT CALLBACK AlertEditor_CommentSubclassProc(HWND hCtrl, UINT msg, WPARAM wParam, LPARAM lParam,
+                                                        UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
+    if (msg == WM_CHAR) {
+        if (wParam == '\r' || wParam == '\n' || wParam == '\t' || wParam == 0x1B)
+            return 0;
+    }
+    if (msg == WM_KEYDOWN) {
+        HWND hParent = GetParent(hCtrl);
+        if (wParam == VK_ESCAPE) {
+            DestroyWindow(hParent);
+            return 0;
+        }
+        if (wParam == VK_RETURN) {
+            AlertEditor_SaveAndClose(hParent);
+            return 0;
+        }
+        if (wParam == VK_TAB) {
+            HWND hUp = GetDlgItem(hParent, ID_ALERTS_UP_EDIT);
+            HWND hDown = GetDlgItem(hParent, ID_ALERTS_DOWN_EDIT);
+            HWND hNext = (hCtrl == GetDlgItem(hParent, ID_ALERTS_UP_COMMENT_EDIT)) ? hDown : hUp;
+            if (hNext) {
+                SetFocus(hNext);
+                int len = GetWindowTextLengthA(hNext);
+                SendMessageA(hNext, EM_SETSEL, 0, len);
+            }
+            return 0;
+        }
+    }
+    if (msg == WM_NCDESTROY)
+        RemoveWindowSubclass(hCtrl, AlertEditor_CommentSubclassProc, uIdSubclass);
+    return DefSubclassProc(hCtrl, msg, wParam, lParam);
+}
+
 LRESULT CALLBACK WndProcAlertsEditor(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
         case WM_CREATE: {
@@ -182,11 +269,24 @@ LRESULT CALLBACK WndProcAlertsEditor(HWND hWnd, UINT message, WPARAM wParam, LPA
                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_BORDER | ES_AUTOHSCROLL | ES_CENTER | ES_MULTILINE,
                 96, 12 + editH + 8, editW, editH, hWnd, (HMENU)ID_ALERTS_DOWN_EDIT, hInst, NULL);
 
+            HWND hUpComment = CreateWindowW(L"EDIT", L"",
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_BORDER | ES_AUTOHSCROLL | ES_LEFT | ES_MULTILINE,
+                234, 12, 260, editH, hWnd, (HMENU)ID_ALERTS_UP_COMMENT_EDIT, hInst, NULL);
+            HWND hDownComment = CreateWindowW(L"EDIT", L"",
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_BORDER | ES_AUTOHSCROLL | ES_LEFT | ES_MULTILINE,
+                234, 12 + editH + 8, 260, editH, hWnd, (HMENU)ID_ALERTS_DOWN_COMMENT_EDIT, hInst, NULL);
+
             SetWindowSubclass(hUp,   AlertEditor_KeySubclassProc, 1, 0);
             SetWindowSubclass(hDown, AlertEditor_KeySubclassProc, 2, 0);
+            SetWindowSubclass(hUpComment, AlertEditor_CommentSubclassProc, 3, 0);
+            SetWindowSubclass(hDownComment, AlertEditor_CommentSubclassProc, 4, 0);
+            SendMessage(hUpComment, EM_LIMITTEXT, 120, 0);
+            SendMessage(hDownComment, EM_LIMITTEXT, 120, 0);
 
             SendMessage(hUp,   WM_SETFONT, (WPARAM)hFont16ptbold.get(), TRUE);
             SendMessage(hDown, WM_SETFONT, (WPARAM)hFont16ptbold.get(), TRUE);
+            SendMessage(hUpComment, WM_SETFONT, (WPARAM)hFont14pt.get(), TRUE);
+            SendMessage(hDownComment, WM_SETFONT, (WPARAM)hFont14pt.get(), TRUE);
             break;
         }
 
@@ -211,8 +311,19 @@ LRESULT CALLBACK WndProcAlertsEditor(HWND hWnd, UINT message, WPARAM wParam, LPA
 // if already open (e.g. for a different symbol), it's repointed at `symbol`
 // instead of a second window being created.
 void StartAlertEditor(const std::string& symbol, int conId, double price) {
-    HWND hWnd = StartGenericWindow(ALERTS_EDITOR_CLASS_NAME, "Edit Alerts", L"TWSAPIClientTradingFloor.Alerts", 245, 135);
-    if (hWnd) AlertEditor_Populate(hWnd, symbol, conId, price);
+    HWND hWnd = StartGenericWindow(ALERTS_EDITOR_CLASS_NAME, "Edit Alerts", L"TWSAPIClientTradingFloor.Alerts", 530, 135);
+    if (hWnd) {
+        RECT rect = { 0, 0, 506, 96 };
+        AdjustWindowRectEx(&rect,
+                           GetWindowLong(hWnd, GWL_STYLE),
+                           FALSE,
+                           GetWindowLong(hWnd, GWL_EXSTYLE));
+        int w = rect.right - rect.left;
+        int h = rect.bottom - rect.top;
+        SetWindowPos(hWnd, NULL, 0, 0, w, h,
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        AlertEditor_Populate(hWnd, symbol, conId, price);
+    }
 }
 
 // SetTimer callback to adjust opacity and hide the pre-created fullscreen overlay window
@@ -370,6 +481,22 @@ LRESULT CALLBACK WndProcAlertNotification(HWND hWnd, UINT message, WPARAM wParam
                 WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_OWNERDRAW,
                 (300 / 3) * 2, 75, (300 / 3) - 8, 22, ID_ALERT_DELETE_BTN, hFont11pt.get());
 
+            int popupH = data->comment.empty() ? 127 : 167;
+            SetWindowPos(hWnd, NULL, 0, 0, 300, popupH,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            if (!data->comment.empty()) {
+                HWND hComment = CreateWindowExW(0, L"STATIC", L"",
+                    WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+                    10, 104, 270, 36, hWnd, (HMENU)ID_ALERT_COMMENT, cs->hInstance, NULL);
+                try {
+                    std::wstring wide = StringToWide(data->comment);
+                    SetWindowTextW(hComment, wide.c_str());
+                } catch (...) {
+                    SetWindowTextW(hComment, L"");
+                }
+                SendMessage(hComment, WM_SETFONT, (WPARAM)hFont12pt.get(), TRUE);
+            }
+
             ShowWindow(hWnd, SW_SHOWNOACTIVATE);
             break;
         }
@@ -394,11 +521,16 @@ LRESULT CALLBACK WndProcAlertNotification(HWND hWnd, UINT message, WPARAM wParam
                 if (wmId == ID_ALERT_DELETE_BTN) {
                     AlertPopupData* data = (AlertPopupData*)GetWindowLongPtr(hWnd, GWLP_USERDATA);
                     if (data) {
-                        std::string upStr, downStr;
-                        Settings_Alerts_Load(data->symbol, data->conId, upStr, downStr);
-                        if (data->isUp) upStr = "";
-                        else downStr = "";
-                        Settings_Alerts_Save(data->symbol, data->conId, upStr, downStr);
+                        std::string upStr, downStr, upComment, downComment;
+                        Settings_Alerts_Load(data->symbol, data->conId, upStr, downStr, upComment, downComment);
+                        if (data->isUp) {
+                            upStr.clear();
+                            upComment.clear();
+                        } else {
+                            downStr.clear();
+                            downComment.clear();
+                        }
+                        Settings_Alerts_Save(data->symbol, data->conId, upStr, downStr, upComment, downComment);
                         Alerts_NotifyChanged(data->conId);
                     }
                 }

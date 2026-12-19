@@ -1,6 +1,7 @@
 #pragma once
 
 constexpr const char* APP_REG_ROOT = "Software\\ibkr-gateway-trading-floor";
+constexpr size_t ALERT_COMMENT_MAX_BYTES = 400;
 
 // Dark mode colors
 #define DM_BG        RGB(22,  22,  31)   // Slightly darker, flatter background
@@ -197,24 +198,53 @@ struct AlertEntry {
     int conId = 0;
     std::string upStr;
     std::string downStr;
+    std::string upComment;
+    std::string downComment;
 };
 
-void Settings_Alerts_Save(const std::string& symbol, int conId, const std::string& upStr, const std::string& downStr) {
+void Settings_Alerts_Save(const std::string& symbol, int conId,
+                          const std::string& upStr, const std::string& downStr,
+                          const std::string& upComment, const std::string& downComment) {
     if (symbol.empty() || conId <= 0) return;
     std::string upKey   = std::format("{}_{}_UP",   symbol, conId);
     std::string downKey = std::format("{}_{}_DOWN", symbol, conId);
+    std::string upCommentKey   = std::format("{}_{}_UP_COMMENT",   symbol, conId);
+    std::string downCommentKey = std::format("{}_{}_DOWN_COMMENT", symbol, conId);
     if (upStr.empty())   RegDelete("Alerts", upKey.c_str());
     else                 RegSetString("Alerts", upKey.c_str(), upStr);
     if (downStr.empty()) RegDelete("Alerts", downKey.c_str());
     else                 RegSetString("Alerts", downKey.c_str(), downStr);
+    if (upStr.empty() || upComment.empty()) RegDelete("Alerts", upCommentKey.c_str());
+    else                                    RegSetString("Alerts", upCommentKey.c_str(), upComment);
+    if (downStr.empty() || downComment.empty()) RegDelete("Alerts", downCommentKey.c_str());
+    else                                        RegSetString("Alerts", downCommentKey.c_str(), downComment);
 }
 
 // Loads the raw Alert Up / Alert Down strings for one symbol and conId. Returns true if
 // at least one of them is set.
+bool Settings_Alerts_Load(const std::string& symbol, int conId,
+                          std::string& outUp, std::string& outDown,
+                          std::string& outUpComment, std::string& outDownComment);
+
 bool Settings_Alerts_Load(const std::string& symbol, int conId, std::string& outUp, std::string& outDown) {
-    if (symbol.empty() || conId <= 0) { outUp.clear(); outDown.clear(); return false; }
+    std::string outUpComment, outDownComment;
+    return Settings_Alerts_Load(symbol, conId, outUp, outDown, outUpComment, outDownComment);
+}
+
+bool Settings_Alerts_Load(const std::string& symbol, int conId,
+                          std::string& outUp, std::string& outDown,
+                          std::string& outUpComment, std::string& outDownComment) {
+    if (symbol.empty() || conId <= 0) {
+        outUp.clear();
+        outDown.clear();
+        outUpComment.clear();
+        outDownComment.clear();
+        return false;
+    }
     outUp   = RegGetString("Alerts", std::format("{}_{}_UP",   symbol, conId).c_str(), "");
     outDown = RegGetString("Alerts", std::format("{}_{}_DOWN", symbol, conId).c_str(), "");
+    outUpComment   = outUp.empty()   ? "" : RegGetString("Alerts", std::format("{}_{}_UP_COMMENT", symbol, conId).c_str(), "");
+    outDownComment = outDown.empty() ? "" : RegGetString("Alerts", std::format("{}_{}_DOWN_COMMENT", symbol, conId).c_str(), "");
     return !outUp.empty() || !outDown.empty();
 }
 
@@ -237,11 +267,17 @@ std::vector<AlertEntry> Settings_Alerts_LoadAll() {
             break;
 
         std::string name(valueName);
-        bool isUp   = name.size() > 3 && name.compare(name.size() - 3, 3, "_UP")   == 0;
+        bool isUpComment = name.size() > 11 && name.compare(name.size() - 11, 11, "_UP_COMMENT") == 0;
+        bool isDownComment = name.size() > 13 && name.compare(name.size() - 13, 13, "_DOWN_COMMENT") == 0;
+        bool isUp = name.size() > 3 && name.compare(name.size() - 3, 3, "_UP") == 0;
         bool isDown = name.size() > 5 && name.compare(name.size() - 5, 5, "_DOWN") == 0;
-        if (!isUp && !isDown) continue;
+        if (!isUpComment && !isDownComment && !isUp && !isDown) continue;
 
-        std::string stem = isUp ? name.substr(0, name.size() - 3) : name.substr(0, name.size() - 5);
+        std::string stem;
+        if (isUpComment) stem = name.substr(0, name.size() - 11);
+        else if (isDownComment) stem = name.substr(0, name.size() - 13);
+        else if (isUp) stem = name.substr(0, name.size() - 3);
+        else stem = name.substr(0, name.size() - 5);
         size_t lastUnderscore = stem.rfind('_');
         if (lastUnderscore == std::string::npos || lastUnderscore == 0 || lastUnderscore == stem.size() - 1)
             continue;
@@ -262,7 +298,9 @@ std::vector<AlertEntry> Settings_Alerts_LoadAll() {
         auto& entry = entriesByConId[conId];
         entry.conId  = conId;
         entry.symbol = symbol;
-        if (isUp) entry.upStr = value;
+        if (isUpComment) entry.upComment = value;
+        else if (isDownComment) entry.downComment = value;
+        else if (isUp) entry.upStr = value;
         else entry.downStr = value;
     }
     RegCloseKey(hKey);
