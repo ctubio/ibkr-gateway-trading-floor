@@ -1286,14 +1286,15 @@ static void Market_OnBook(TsState* state, const L2Book& book) {
     if (!state || !state->hL2List) return;
     for (int row = 0; row < 12; ++row) {
         const auto& snapshotRow = book.rows[static_cast<size_t>(row)];
-        const double newPrice = snapshotRow.price;
-        const double newSize = snapshotRow.size;
+        const bool populated = snapshotRow.populated && snapshotRow.price > 0.0 && snapshotRow.size > 0.0;
+        const double newPrice = populated ? snapshotRow.price : 0.0;
+        const double newSize = populated ? snapshotRow.size : 0.0;
         if (state->l2Price[row] != newPrice)
             state->l2TickAt[row] = 0;
         state->l2Size[row] = newSize;
         state->l2Price[row] = newPrice;
 
-        if (snapshotRow.populated) {
+        if (populated) {
             std::string price = Market_Fmt(newPrice, state->priceDec);
             std::string size = Market_FmtSz(state, newSize);
             ListView_SetItemText(state->hL2List, row, 0, (LPSTR)size.c_str());
@@ -1901,7 +1902,18 @@ static void Market_PaintL2Row(TsState* st, NMLVCUSTOMDRAW* cd) {
     SetDCBrushColor(hdc, L2_Mix(bg, accent, 0.30f * flash));
     FillRect(hdc, &rc, dc);
 
-    if (size <= 0.0 || maxSize <= 0.0) return;
+    auto drawDivider = [&]() {
+        if (row == 5) {
+            RECT line = { rc.left, rc.bottom - 1, rc.right, rc.bottom + 1 };
+            SetDCBrushColor(hdc, darkMode ? DM_BORDER : RGB(180, 180, 180));
+            FillRect(hdc, &line, dc);
+        }
+    };
+
+    if (size <= 0.0 || maxSize <= 0.0) {
+        drawDivider();
+        return;
+    }
 
     float frac = (float)std::sqrt(size / maxSize);
     RECT bar = rc;
@@ -1926,11 +1938,7 @@ static void Market_PaintL2Row(TsState* st, NMLVCUSTOMDRAW* cd) {
     DrawTextA(hdc, sz.c_str(), -1, &tl, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     DrawTextA(hdc, px.c_str(), -1, &tr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    if (row == 5) {
-        RECT line = { rc.left, rc.bottom - 1, rc.right, rc.bottom + 1 };
-        SetDCBrushColor(hdc, darkMode ? DM_BORDER : RGB(180, 180, 180));
-        FillRect(hdc, &line, dc);
-    }
+    drawDivider();
 }
 
 static void Market_PaintL2Pressure(TsState* st, HDC hdc) {
