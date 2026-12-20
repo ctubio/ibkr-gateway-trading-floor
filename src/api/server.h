@@ -9,17 +9,17 @@
 //    GET  /position/{SYMBOL}  → JSON object for the single position matching SYMBOL
 //    GET  /today              → Plain-text market news for today (TraderTV watchlist)
 //    GET  /week               → Plain-text market news for today + 4 previous trading days
-//    POST /trade              → Place an untransmitted limit order via IBKR
+//    POST /trade              → Queue an untransmitted IBKR order for operator review
 //                               Body: {"symbol":"AAPL","side":"BUY","quantity":10,"price":175.50}
 //                               Also forwards the order to the external coins at
 //                               http://192.168.1.105:2025/paper?action=place_trade
 //    POST /alerts             → Set/edit/delete the Alert Up / Alert Down of a symbol
 //                               Body: {"symbol":"AAPL","up":210.5,"down":""}
 //
-//  The server listens on 0.0.0.0:PORT (default 4011) so it is reachable from
-//  the LAN.  Call HttpServer_Start() once after WinMain initialises and
-//  HttpServer_Stop() before the process exits. Winsock is initialized by
-//  WinMain for the lifetime of the application.
+//  The server listens on 0.0.0.0:PORT (default 4011), but accepts TCP clients
+//  only from HTTP_ALLOWED_CLIENT_IPV4. Call HttpServer_Start() once after
+//  WinMain initialises and HttpServer_Stop() before the process exits. Winsock
+//  is initialized by WinMain for the lifetime of the application.
 //
 //  News content is cached in the Windows Registry under:
 //    HKCU\Software\ibkr-gateway-trading-floor\News
@@ -33,8 +33,10 @@
 
 static constexpr unsigned short HTTP_SERVER_PORT = 4011;
 static constexpr size_t HTTP_MAX_BODY_SIZE = 64 * 1024;
+static constexpr size_t HTTP_MAX_HEADER_SIZE = 32 * 1024;
 static constexpr size_t HTTP_CLIENT_WORKER_COUNT = 8;
 static constexpr size_t HTTP_CLIENT_QUEUE_LIMIT = 16;
+static constexpr const char* HTTP_ALLOWED_CLIENT_IPV4 = "192.168.1.105";
 
 // ── Internal state ────────────────────────────────────────────────────────────
 
@@ -99,6 +101,8 @@ static std::string MakeHttpResponse(int status, const std::string& statusText,
     resp += "HTTP/1.1 " + std::to_string(status) + " " + statusText + "\r\n";
     resp += "Content-Type: application/json\r\n";
     resp += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    resp += "Cache-Control: no-store\r\n";
+    resp += "X-Content-Type-Options: nosniff\r\n";
     resp += "Connection: close\r\n";
     resp += "\r\n";
     resp += body;
@@ -110,6 +114,8 @@ static std::string MakePlainText(const std::string& body) {
     resp += "HTTP/1.1 200 OK\r\n";
     resp += "Content-Type: text/plain; charset=utf-8\r\n";
     resp += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    resp += "Cache-Control: no-store\r\n";
+    resp += "X-Content-Type-Options: nosniff\r\n";
     resp += "Connection: close\r\n";
     resp += "\r\n";
     resp += body;
@@ -155,6 +161,82 @@ static bool HttpGetHeader(const std::string& raw, const char* name, std::string&
         pos = le;
     }
     return false;
+}
+
+enum class HttpFramingResult { Ok, BadRequest, PayloadTooLarge };
+
+static HttpFramingResult HttpParseRequestFraming(
+    const std::string& raw, const std::string& method, size_t& contentLength) {
+    const size_t headEnd = raw.find("\r\n\r\n");
+    const size_t requestLineEnd = raw.find("\r\n");
+    if (headEnd == std::string::npos || requestLineEnd == std::string::npos ||
+        requestLineEnd > headEnd)
+        return HttpFramingResult::BadRequest;
+
+    bool hasContentLength = false;
+    size_t pos = requestLineEnd + 2;
+    while (pos < headEnd) {
+        const size_t lineEnd = raw.find("\r\n", pos);
+        if (lineEnd == std::string::npos || lineEnd > headEnd)
+            return HttpFramingResult::BadRequest;
+        const std::string_view line(raw.data() + pos, lineEnd - pos);
+        if (line.empty() || line.front() == ' ' || line.front() == '\t')
+            return HttpFramingResult::BadRequest;
+
+        const size_t colon = line.find(':');
+        if (colon == std::string_view::npos || colon == 0)
+            return HttpFramingResult::BadRequest;
+        const std::string_view name = line.substr(0, colon);
+        const std::string_view value = line.substr(colon + 1);
+        if (_stricmp(std::string(name).c_str(), "Transfer-Encoding") == 0)
+            return HttpFramingResult::BadRequest;
+        if (_stricmp(std::string(name).c_str(), "Content-Length") == 0) {
+            if (hasContentLength)
+                return HttpFramingResult::BadRequest;
+            hasContentLength = true;
+
+            const size_t first = value.find_first_not_of(" \t");
+            const size_t last = value.find_last_not_of(" \t");
+            if (first == std::string_view::npos)
+                return HttpFramingResult::BadRequest;
+            const std::string_view number = value.substr(first, last - first + 1);
+            const char* begin = number.data();
+            const char* end = begin + number.size();
+            auto [parsed, error] = std::from_chars(begin, end, contentLength);
+            if (error == std::errc::result_out_of_range ||
+                contentLength > HTTP_MAX_BODY_SIZE)
+                return HttpFramingResult::PayloadTooLarge;
+            if (error != std::errc{} || parsed != end)
+                return HttpFramingResult::BadRequest;
+        }
+        pos = lineEnd + 2;
+    }
+
+    if ((method == "POST" && !hasContentLength) ||
+        (method != "POST" && hasContentLength && contentLength != 0))
+        return HttpFramingResult::BadRequest;
+    return HttpFramingResult::Ok;
+}
+
+static int HttpResolveConIdForSymbol(const std::string& symbol) {
+    const auto positions = api().positions();
+    for (const auto& [id, position] : *positions) {
+        std::string positionSymbol = position.symbol;
+        std::transform(positionSymbol.begin(), positionSymbol.end(), positionSymbol.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        if (positionSymbol == symbol) return id;
+    }
+    return api().resolveConId(symbol);
+}
+
+static bool HttpSendAll(SOCKET socket, const char* data, size_t size) {
+    size_t sent = 0;
+    while (sent < size) {
+        const int n = send(socket, data + sent, static_cast<int>(size - sent), 0);
+        if (n <= 0) return false;
+        sent += static_cast<size_t>(n);
+    }
+    return true;
 }
 
 // ── Endpoint handlers ─────────────────────────────────────────────────────────
@@ -1240,17 +1322,46 @@ static void ForwardTradeToCoins(const std::string& symbol, const std::string& si
     }
 
     DWORD timeout = 2000;
-    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout, sizeof(timeout));
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
+    if (setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout, sizeof(timeout)) == SOCKET_ERROR ||
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout)) == SOCKET_ERROR) {
+        LogDebug("ForwardTrade: failed to set socket timeouts");
+        closesocket(sock);
+        return;
+    }
+    if (!HttpSendAll(sock, request.data(), request.size())) {
+        LogDebug("ForwardTrade: failed to send request");
+        closesocket(sock);
+        return;
+    }
 
-    send(sock, request.c_str(), (int)request.size(), 0);
-
-    // Read (and discard) the response so the server knows we consumed it
+    std::string statusLine;
     char rbuf[512];
-    while (recv(sock, rbuf, sizeof(rbuf) - 1, 0) > 0) {}
+    while (statusLine.size() < 512 && statusLine.find("\r\n") == std::string::npos) {
+        const int n = recv(sock, rbuf, sizeof(rbuf), 0);
+        if (n <= 0) break;
+        statusLine.append(rbuf, n);
+    }
+    const size_t lineEnd = statusLine.find("\r\n");
+    int statusCode = 0;
+    if (lineEnd != std::string::npos &&
+        (statusLine.compare(0, 9, "HTTP/1.1 ") == 0 ||
+         statusLine.compare(0, 9, "HTTP/1.0 ") == 0)) {
+        const size_t firstSpace = statusLine.find(' ');
+        if (firstSpace != std::string::npos && firstSpace < lineEnd) {
+            const char* begin = statusLine.data() + firstSpace + 1;
+            const char* end = statusLine.data() + lineEnd;
+            auto [parsed, error] = std::from_chars(begin, end, statusCode);
+            if (error != std::errc{} || parsed != end) statusCode = 0;
+        }
+    }
+    while (recv(sock, rbuf, sizeof(rbuf), 0) > 0) {}
 
     closesocket(sock);
-    LogDebug("ForwardTrade: forwarded " + side + " " + symbol + " to coins: " + payload);
+    if (statusCode < 200 || statusCode >= 300) {
+        LogDebug("ForwardTrade: coins endpoint returned an unsuccessful or invalid response");
+        return;
+    }
+    LogDebug("ForwardTrade: forwarded " + side + " " + symbol + " to coins");
 }
 
 // POST /trade
@@ -1259,7 +1370,10 @@ static std::string HandlePostTrade(const std::string& body) {
     json j;
     try {
         j = json::parse(body);
-    } catch (...) {
+    } catch (const json::parse_error&) {
+        return MakeHttpResponse(400, "Bad Request", "{\"error\":\"invalid json payload\"}");
+    }
+    if (!j.is_object()) {
         return MakeHttpResponse(400, "Bad Request", "{\"error\":\"invalid json payload\"}");
     }
 
@@ -1278,7 +1392,9 @@ static std::string HandlePostTrade(const std::string& body) {
     double profitPrice = 0.0;
     if (j.contains("profitPrice") && j["profitPrice"].is_number()) profitPrice = j["profitPrice"].get<double>();
 
-    if (symbol.empty() || side.empty() || quantity <= 0.0 || price <= 0.0) {
+    if (symbol.empty() || side.empty() || !std::isfinite(quantity) ||
+        !std::isfinite(price) || !std::isfinite(stopPrice) ||
+        !std::isfinite(profitPrice) || quantity <= 0.0 || price <= 0.0) {
         return MakeHttpResponse(400, "Bad Request",
             "{\"error\":\"missing required fields: symbol, side, quantity, price\"}");
     }
@@ -1339,12 +1455,9 @@ static std::string HandlePostTrade(const std::string& body) {
     }
 
     // ── Look up conId from live portfolio ─────────────────────────────────────
-    int conId = 0;
-    const auto positions = api().positions();
-    for (const auto& [id, pos] : *positions) {
-        std::string sym = pos.symbol;
-        std::transform(sym.begin(), sym.end(), sym.begin(), ::toupper);
-        if (sym == symbol) { conId = id; break; }
+    const int conId = HttpResolveConIdForSymbol(symbol);
+    if (conId <= 0) {
+        return MakeNotFound(json{{"error", "could not resolve symbol; order was not queued"}}.dump());
     }
 
     // ── Forward to external coins first ───────────────────────────────────
@@ -1355,7 +1468,7 @@ static std::string HandlePostTrade(const std::string& body) {
                            stopPrice, price, profitPrice);
 
     json respObj;
-    respObj["status"] = "submitted";
+    respObj["status"] = "queued_for_review";
     respObj["symbol"] = symbol;
     respObj["side"] = side;
     respObj["quantity"] = quantity;
@@ -1512,26 +1625,19 @@ static std::string HandlePostAlerts(const std::string& body) {
         return bad("provide at least one of 'up' or 'down' as {\"price\":...,\"comment\":...} (or null to delete)");
 
     // ── Resolve conId ─────────────────────────────────────────────────────────
-    int conId = 0;
+    int requestedConId = 0;
     if (j.contains("conId")) {
         if (!j["conId"].is_number_integer() || j["conId"].get<long long>() <= 0 ||
             j["conId"].get<long long>() > std::numeric_limits<int>::max())
             return bad("conId must be a positive integer");
-        conId = j["conId"].get<int>();
+        requestedConId = j["conId"].get<int>();
     }
-    if (conId == 0) {
-        const auto positions = api().positions();
-        for (const auto& [id, pos] : *positions) {
-            std::string sym = pos.symbol;
-            std::transform(sym.begin(), sym.end(), sym.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-            if (sym == symbol) { conId = id; break; }
-        }
-    }
-    if (conId == 0) conId = api().resolveConId(symbol);
+    const int conId = HttpResolveConIdForSymbol(symbol);
     if (conId <= 0) {
-        return MakeNotFound(json{{"error",
-            "could not resolve symbol (not connected, unknown symbol?); you can pass \"conId\" explicitly"}}.dump());
+        return MakeNotFound(json{{"error", "could not resolve symbol"}}.dump());
+    }
+    if (requestedConId > 0 && requestedConId != conId) {
+        return bad("conId does not match symbol");
     }
 
     // ── Merge with stored values and save (same storage as the Alert Editor) ──
@@ -1718,47 +1824,69 @@ static void HandleHttpClient(SOCKET client) {
     while (true) {
         int n = recv(client, tmp, sizeof(tmp) - 1, 0);
         if (n <= 0) break;
-        tmp[n] = '\0';
         buf.append(tmp, n);
-        // For GET requests stop after headers; for POST keep reading the body too
-        if (buf.find("\r\n\r\n") != std::string::npos) {
-            // If this is a POST, also wait for the Content-Length bytes
-            if (buf.compare(0, 4, "POST") == 0) {
-                std::string clValue;
-                if (HttpGetHeader(buf, "Content-Length", clValue)) {
-                    size_t contentLen = 0;
-                    const char* first = clValue.data();
-                    const char* last = first + clValue.size();
-                    auto [ptr, ec] = std::from_chars(first, last, contentLen);
-                    if (ec == std::errc::result_out_of_range ||
-                        contentLen > HTTP_MAX_BODY_SIZE) {
-                        response = MakeHttpResponse(413, "Payload Too Large",
-                            "{\"error\":\"request body too large\"}");
-                    } else if (ec != std::errc{} || ptr != last) {
-                        response = MakeHttpResponse(400, "Bad Request",
-                            "{\"error\":\"invalid Content-Length\"}");
-                    } else {
-                        size_t hdEnd = buf.find("\r\n\r\n") + 4;
-                        while (buf.size() - hdEnd < contentLen) {
-                            int m = recv(client, tmp, sizeof(tmp) - 1, 0);
-                            if (m <= 0) break;
-                            buf.append(tmp, m);
-                        }
-                        if (buf.size() - hdEnd < contentLen) {
-                            response = MakeHttpResponse(400, "Bad Request",
-                                "{\"error\":\"incomplete request body\"}");
-                        }
-                    }
-                }
+        const size_t headEnd = buf.find("\r\n\r\n");
+        if (headEnd != std::string::npos) {
+            if (headEnd > HTTP_MAX_HEADER_SIZE) {
+                response = MakeHttpResponse(431, "Request Header Fields Too Large",
+                    "{\"error\":\"request headers too large\"}");
             }
             break;
         }
-        if (buf.size() > 32768) break;
+        if (buf.size() > HTTP_MAX_HEADER_SIZE) {
+            response = MakeHttpResponse(431, "Request Header Fields Too Large",
+                "{\"error\":\"request headers too large\"}");
+            break;
+        }
     }
 
     if (!buf.empty()) {
-        if (response.empty()) response = RouteRequest(buf);
-        send(client, response.c_str(), (int)response.size(), 0);
+        if (response.empty()) {
+            const size_t requestLineEnd = buf.find("\r\n");
+            if (requestLineEnd == std::string::npos) {
+                response = MakeHttpResponse(400, "Bad Request",
+                    "{\"error\":\"invalid request line\"}");
+            } else {
+                const size_t methodEnd = buf.find(' ');
+                if (methodEnd == std::string::npos || methodEnd > requestLineEnd) {
+                    response = MakeHttpResponse(400, "Bad Request",
+                        "{\"error\":\"invalid request line\"}");
+                } else {
+                    const std::string method = buf.substr(0, methodEnd);
+                    size_t contentLength = 0;
+                    switch (HttpParseRequestFraming(buf, method, contentLength)) {
+                    case HttpFramingResult::PayloadTooLarge:
+                        response = MakeHttpResponse(413, "Payload Too Large",
+                            "{\"error\":\"request body too large\"}");
+                        break;
+                    case HttpFramingResult::BadRequest:
+                        response = MakeHttpResponse(400, "Bad Request",
+                            "{\"error\":\"invalid request framing\"}");
+                        break;
+                    case HttpFramingResult::Ok: {
+                        const size_t bodyStart = buf.find("\r\n\r\n") + 4;
+                        const size_t expectedSize = bodyStart + contentLength;
+                        while (buf.size() < expectedSize) {
+                            int n = recv(client, tmp, sizeof(tmp) - 1, 0);
+                            if (n <= 0) break;
+                            buf.append(tmp, n);
+                        }
+                        if (buf.size() < expectedSize) {
+                            response = MakeHttpResponse(400, "Bad Request",
+                                "{\"error\":\"incomplete request body\"}");
+                        } else if (buf.size() > expectedSize) {
+                            response = MakeHttpResponse(400, "Bad Request",
+                                "{\"error\":\"unexpected data after request body\"}");
+                        } else {
+                            response = RouteRequest(buf);
+                        }
+                        break;
+                    }
+                    }
+                }
+            }
+        }
+        HttpSendAll(client, response.data(), response.size());
     }
 
     closesocket(client);
@@ -1776,8 +1904,18 @@ static void HttpServerLoop() {
         int sel = select(0, &readSet, nullptr, nullptr, &tv);
         if (sel <= 0) continue;
 
-        SOCKET client = accept(httpListenSocket, nullptr, nullptr);
+        sockaddr_in peer{};
+        int peerSize = sizeof(peer);
+        SOCKET client = accept(httpListenSocket,
+            reinterpret_cast<sockaddr*>(&peer), &peerSize);
         if (client == INVALID_SOCKET) continue;
+
+        if (peer.sin_family != AF_INET ||
+            peer.sin_addr.s_addr != inet_addr(HTTP_ALLOWED_CLIENT_IPV4)) {
+            LogDebug("HTTP API: rejected connection from non-allowlisted client");
+            closesocket(client);
+            continue;
+        }
 
         DWORD timeout = 5000;
         if (setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
@@ -1802,7 +1940,7 @@ static void HttpServerLoop() {
         } else {
             static const std::string busyResponse = MakeHttpResponse(
                 503, "Service Unavailable", "{\"error\":\"server busy\"}");
-            send(client, busyResponse.c_str(), static_cast<int>(busyResponse.size()), 0);
+            HttpSendAll(client, busyResponse.data(), busyResponse.size());
             closesocket(client);
         }
     }
@@ -1875,7 +2013,8 @@ static bool HttpServer_Start() {
     }
 
     LogDebug(std::string("HTTP API listening on 0.0.0.0:") +
-             std::to_string(HTTP_SERVER_PORT));
+             std::to_string(HTTP_SERVER_PORT) + ", allowed client " +
+             HTTP_ALLOWED_CLIENT_IPV4);
     return true;
 }
 
