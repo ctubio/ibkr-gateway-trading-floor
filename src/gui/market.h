@@ -771,8 +771,8 @@ static void OrderBar_Show(HWND hWnd, TsState* state, const std::string& side) {
 
     // Pre-fill price from current last / bid / ask
     double suggestedPrice = 0.0;
-    if (side == "BUY"  && state->l1Info.ask > 0.0) suggestedPrice = state->l1Info.ask;
-    else if (side == "SELL" && state->l1Info.bid > 0.0) suggestedPrice = state->l1Info.bid;
+    if (side == "BUY"  && state->l1Info.bid > 0.0) suggestedPrice = state->l1Info.bid;
+    else if (side == "SELL" && state->l1Info.ask > 0.0) suggestedPrice = state->l1Info.ask;
     else if (state->l1Info.last > 0.0) suggestedPrice = state->l1Info.last;
     
     SetWindowTextA(state->hOrderPrice, std::format("{:.{}f}", suggestedPrice, state->priceDec).c_str());
