@@ -1,7 +1,9 @@
 #pragma once
 
 static const int WindowSettingsWidth = 543;
-static const int WindowSettingsHeight = 500;
+void Diamonds_RefreshImbalanceTitle();
+
+static const int WindowSettingsHeight = 530;
 
 void StartSettings() { StartGenericWindow(SETTINGS_CLASS_NAME, "Settings", L"TWSAPIClientTradingFloor.Settings", WindowSettingsWidth, WindowSettingsHeight); }
 
@@ -32,6 +34,7 @@ void StartDebugLog() { StartGenericWindow(DEBUGLOG_CLASS_NAME, "Debug Log", L"TW
 #define ID_SETTINGS_CALC_NETLIQ        4023
 #define ID_SETTINGS_OPENCLAW_HOST      4024
 #define ID_SETTINGS_OPENCLAW_HOOK      4025
+#define ID_SETTINGS_MIN_IMBALANCE      4026
 
 static void UpdateDarkModeSettingCheckbox(bool checked) {
     HWND hSettings = FindWindowA(SETTINGS_CLASS_NAME, NULL);
@@ -155,7 +158,8 @@ static const SettingDescriptor settings[] = {
     {"RiskPct",            SettingType::Decimal, 1.0,                     "Risk %:", ID_SETTINGS_RISK_VALUE, &riskGateway, SettingsArea::Trading, 119, 80, 0},
     {"Safety",             SettingType::Decimal, 2.0,                     "Safety:", ID_SETTINGS_SAFETY_VALUE, &safetyGateway, SettingsArea::Trading, 152, 80, 0},
     {"IPAddress",          SettingType::String, std::string("127.0.0.1"), "Address:", ID_SETTINGS_ADDRESS, &addressGateway, SettingsArea::Gateway, 128, 147, 0},
-    {"Lock",               SettingType::String, std::string(),            "Lock:", ID_SETTINGS_LOCK, &lockScreen, SettingsArea::Display, 100, 147, ES_PASSWORD},
+    {"MinImbalance",       SettingType::Integer, 1000000,                 "Imbalance:", ID_SETTINGS_MIN_IMBALANCE, &minImbalanceGateway, SettingsArea::Display, 100, 80, 0},
+    {"Lock",               SettingType::String, std::string(),            "Lock:", ID_SETTINGS_LOCK, &lockScreen, SettingsArea::Display, 130, 147, ES_PASSWORD},
     {"OpenClawHost",       SettingType::String, std::string(),            "Host:", ID_SETTINGS_OPENCLAW_HOST, &openclawHost, SettingsArea::OpenClaw, 20, 147, 0},
 };
 
@@ -394,11 +398,11 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             y += 152 + 40;
             
             // ── Display ──────────────────────────────────────────────────────
-            GroupBox(hWnd, "Display:", col2_x, y, w, 14 + (30 * 4));
+            GroupBox(hWnd, "Display:", col2_x, y, w, 14 + (30 * 5));
 
             CreateSettingsControls(SettingsArea::Display, col2_x, y);
 
-            y += 144;
+            y += 174;
 
             // ── System Tools ─────────────────────────────────────────── (column 2)
             GroupBox(hWnd, "Configuration:", col2_x, y, w, 78);
@@ -460,6 +464,8 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                 if (const SettingDescriptor* setting = FindSetting(LOWORD(wParam));
                     setting && setting->type != SettingType::Boolean) {
                     SaveSetting(hWnd, *setting);
+                    if (setting->id == ID_SETTINGS_MIN_IMBALANCE)
+                        Diamonds_RefreshImbalanceTitle();
                 }
             }
             if (LOWORD(wParam) == ID_SETTINGS_VOICE_COMBO && HIWORD(wParam) == CBN_SELCHANGE) {

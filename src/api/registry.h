@@ -31,6 +31,7 @@ static double stopGateway      = 0.0;
 static double profitGateway    = 0.0;
 static double riskGateway      = 0.0;
 static double safetyGateway    = 0.0;
+static int minImbalanceGateway = 0;
 
 static unique_hbrush hDarkBrush;
 static HBRUSH hLightBrush = NULL;

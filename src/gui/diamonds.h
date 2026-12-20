@@ -187,9 +187,42 @@ struct DiamondsState {
     // Client-space bounds of drawn title events and their associated conIds.
     std::vector<std::pair<RECT, int>> titleHitRects;
     CaptionCache caption;
+    std::string imbalanceTitleSig;
 };
 
 static DiamondsState diamondsState;
+
+struct DiamondsTitleImbalance {
+    std::string text;
+    COLORREF color;
+    int conId;
+    std::string symbol;
+};
+
+// Rows (currently displayed) whose |imbalance| >= the configured minimum,
+// largest first. >0 = BUY (green), <0 = SELL (red).
+static std::vector<DiamondsTitleImbalance> Diamonds_CollectTitleImbalances() {
+    std::vector<std::pair<double, DiamondsTitleImbalance>> found;
+    for (int conId : diamondsState.displayConIds) {
+        auto it = diamondsState.dataCache.find(conId);
+        if (it == diamondsState.dataCache.end()) continue;
+        const DiamondRowCache& row = it->second;
+        const double mag = std::fabs(row.imbalance);
+        if (mag <= 0.0 || mag < (double)minImbalanceGateway) continue;
+        found.push_back({ mag, {
+            row.symbol + " " + formatVolume(std::llabs(std::llround(row.imbalance))),
+            row.imbalance > 0.0 ? COINS_CLR_GREEN : COINS_CLR_RED,
+            conId, row.symbol } });
+    }
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) {
+        if (a.first != b.first) return a.first > b.first;
+        return a.second.conId < b.second.conId;
+    });
+    std::vector<DiamondsTitleImbalance> out;
+    out.reserve(found.size());
+    for (auto& f : found) out.push_back(std::move(f.second));
+    return out;
+}
 
 static void Diamonds_PaintCaption(HWND hWnd, HDC hdcWin) {
     diamondsState.titleHitRects.clear();
@@ -236,11 +269,18 @@ static void Diamonds_PaintCaption(HWND hWnd, HDC hdcWin) {
             x += sz.cx + 14;
             return true;
         };
-        if (diamondsState.diamondsTitleEvents.empty()) {
-            drawSeg("Today, is a beautiful day.", 0, 0);
-        } else {
-            for (const auto& ev : diamondsState.diamondsTitleEvents)
-                if (!drawSeg(ev.text, ev.color, ev.conId)) break;
+        const auto imbalances = Diamonds_CollectTitleImbalances();
+        bool fits = true;
+        for (const auto& im : imbalances)
+            if (!(fits = drawSeg(im.text, im.color, im.conId))) break;
+
+        if (fits) {
+            if (imbalances.empty() && diamondsState.diamondsTitleEvents.empty()) {
+                drawSeg("Today, is a beautiful day.", 0, 0);
+            } else {
+                for (const auto& ev : diamondsState.diamondsTitleEvents)
+                    if (!drawSeg(ev.text, ev.color, ev.conId)) break;
+            }
         }
     }
 
@@ -264,8 +304,11 @@ static void Diamonds_InvalidateCaption(HWND hWnd) {
 }
 
 static void Diamonds_UpdateEventTitle(HWND hWnd) {
-    // Keep a plain-text title for the taskbar / Alt-Tab; the colored one is painted by us.
     std::string title;
+    for (const auto& im : Diamonds_CollectTitleImbalances()) {
+        if (!title.empty()) title += "  ";
+        title += im.text;
+    }
     for (const auto& ev : diamondsState.diamondsTitleEvents) {
         if (!title.empty()) title += "  ";
         title += ev.text;
@@ -273,6 +316,18 @@ static void Diamonds_UpdateEventTitle(HWND hWnd) {
     if (title.empty()) title = "Today, is a beautiful day.";
     SetWindowTextA(hWnd, title.c_str());
     Diamonds_InvalidateCaption(hWnd);
+}
+
+// Repaints the title only when the set of qualifying imbalances changed.
+void Diamonds_RefreshImbalanceTitle() {
+    HWND hWnd = diamondsState.window;
+    if (!hWnd || !IsWindow(hWnd)) return;
+    std::string sig;
+    for (const auto& im : Diamonds_CollectTitleImbalances())
+        sig += std::format("{}:{}:{};", im.conId, im.text, im.color == COINS_CLR_GREEN ? 'B' : 'S');
+    if (sig == diamondsState.imbalanceTitleSig) return;
+    diamondsState.imbalanceTitleSig = std::move(sig);
+    Diamonds_UpdateEventTitle(hWnd);
 }
 
 void Diamonds_AddTitleEvent(const std::string& symbol, int conId, COLORREF color, const std::string& price) {
@@ -1117,6 +1172,7 @@ static void Diamonds_Repopulate(HWND hWnd, bool resort = true) {
 
     Diamonds_UpdateImbalanceColumnVisibility(hWnd);
     Diamonds_UpdateAnyButton(hWnd);
+    Diamonds_RefreshImbalanceTitle();
 }
 
 // Drains per-row dirty sets. Called from TIMER_DIAMONDS_PAINT only.
@@ -1148,6 +1204,7 @@ static void Diamonds_FlushDirty(HWND hWnd) {
             }
         }
         Diamonds_UpdateImbalanceColumnVisibility(hWnd);
+        Diamonds_RefreshImbalanceTitle();
     }
 
     const int total = (int)diamondsState.displayOrder.size();
@@ -1202,6 +1259,7 @@ static void Diamonds_OnConnectionChanged(HWND hWnd) {
         InvalidateRect(hList, NULL, FALSE);
         Diamonds_UpdateImbalanceColumnVisibility(hWnd);
         Diamonds_UpdateAnyButton(hWnd);
+        Diamonds_RefreshImbalanceTitle();
     }
     RECT rc;
     GetClientRect(hWnd, &rc);
@@ -1420,12 +1478,15 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
         int conId = Diamonds_TitleHitTest(pt);
         if (conId > 0 && !lockHotkeys) {
+            std::string sym;
             for (const auto& ev : diamondsState.diamondsTitleEvents) {
-                if (ev.conId == conId && !ev.symbol.empty()) {
-                    StartMarket(ev.symbol, conId);
-                    break;
-                }
+                if (ev.conId == conId && !ev.symbol.empty()) { sym = ev.symbol; break; }
             }
+            if (sym.empty()) {
+                auto it = diamondsState.dataCache.find(conId);
+                if (it != diamondsState.dataCache.end()) sym = it->second.symbol;
+            }
+            if (!sym.empty()) StartMarket(sym, conId);
             return 0;
         }
         break;
@@ -1985,6 +2046,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         diamondsState.checkboxesVisible = false;
         diamondsState.imbalancesVisible = false;
         diamondsState.viewSelectionEnabled = 0;
+        diamondsState.imbalanceTitleSig.clear();
         diamondsState.dataCache.clear();
         diamondsState.dirtyMarket.clear();
         diamondsState.dirtyRedraw.clear();
