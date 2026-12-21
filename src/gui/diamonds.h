@@ -766,6 +766,10 @@ static void Diamonds_ApplySort(HWND hList) {
         } else {
             double v1 = a.sortValues[diamondsState.sortCol];
             double v2 = b.sortValues[diamondsState.sortCol];
+            if (diamondsState.sortCol == DCOL_IMBALANCE) {
+                v1 = std::fabs(v1);
+                v2 = std::fabs(v2);
+            }
             if (v1 == v2) return false;
             if (diamondsState.sortCol == DCOL_DIV_DATE) {
                 return diamondsState.sortAsc ? (v1 > v2) : (v1 < v2);
