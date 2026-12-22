@@ -43,19 +43,20 @@ void StartCoins(HINSTANCE hInst) { StartGenericWindow(COINS_CLASS_NAME, "Trading
 
 struct QuickLink { const char* label; const char* url; };
 static const QuickLink quickLinks[] = {
-    { "Today",  "https://www.investing.com/dividends-calendar" },
-    { "List",   "https://stockanalysis.com/list/"              },
-    { "Scan",   "https://stockscan.io/all-stocks"              },
-    { "Data",   "https://www.benzinga.com/quote"               },
-    { "WSB",    "https://www.reddit.com/r/wallstreetbets"      },
-    { "Map",    "https://finviz.com/map.ashx?t=sec"            },
-    { "Sector", "https://www.bloomberg.com/markets/sectors"    },
-    { "Gamma",  "https://gammatide.com/"                       },
-    { "Notes",  "https://x.com/tradertvshawn"                  },
-    { "Month",  "http://192.168.1.105:2025/ibkr"               },
-    { "Chat",   "http://192.168.1.105:2025/chat"               },
-    { "Portal", "https://www.interactivebrokers.ie/portal/"    },
-    { "GitHub", "https://github.com/ctubio/ibkr-gateway-trading-floor" },
+    { "Today",    "https://www.investing.com/dividends-calendar" },
+    { "List",     "https://stockanalysis.com/list/"              },
+    { "Scan",     "https://stockscan.io/all-stocks"              },
+    { "Data",     "https://www.benzinga.com/quote"               },
+    { "WSB",      "https://www.reddit.com/r/wallstreetbets"      },
+    { "Map",      "https://finviz.com/map.ashx?t=sec"            },
+    { "Sector",   "https://www.bloomberg.com/markets/sectors"    },
+    { "Gamma",    "https://gammatide.com/"                       },
+    { "Notes",    "https://x.com/tradertvshawn"                  },
+    { "Holidays", "https://www.nyse.com/trade/hours-calendars"   },
+    { "Month",    "http://192.168.1.105:2025/ibkr"               },
+    { "Chat",     "http://192.168.1.105:2025/chat"               },
+    { "Portal",   "https://www.interactivebrokers.ie/portal/"    },
+    { "GitHub",   "https://github.com/ctubio/ibkr-gateway-trading-floor" },
 };
 static const int LINKS_COUNT = (int)(sizeof(quickLinks) / sizeof(quickLinks[0]));
 

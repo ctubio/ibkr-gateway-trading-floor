@@ -1,6 +1,6 @@
 #pragma once
 // "Proxima Nova", Verdana, Arial, sans-serif
-static const int windowDiamondsWidth = 813;
+static const int windowDiamondsWidth = 815;
 void StartDiamonds() { StartGenericWindow(DIAMONDS_CLASS_NAME, "Diamonds", L"TWSAPIClientTradingFloor.Diamonds", windowDiamondsWidth, 420); }
 
 #define ID_DIAMONDS_RESULTS_LIST    7001
@@ -379,8 +379,8 @@ static const DiamondCol diamondCols[] = {
     { "AvgPx",             85, LVCFMT_RIGHT },
     { "Last",              90, LVCFMT_RIGHT },
     { "Price",             65, LVCFMT_RIGHT },
-    { "Alert",             45, LVCFMT_RIGHT },
-    { "Imb",               45, LVCFMT_RIGHT },
+    { "Alert",             47, LVCFMT_RIGHT },
+    { "Imb",               47, LVCFMT_RIGHT },
     { "Size",              50, LVCFMT_RIGHT },
     { "VWAP",              70, LVCFMT_RIGHT },
     { "5m",                70, LVCFMT_RIGHT },
