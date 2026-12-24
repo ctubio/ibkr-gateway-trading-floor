@@ -352,8 +352,8 @@ static void UpdateMarketClock(HWND hWnd) {
 
     // Define NY Market Boundaries in seconds from Midnight (23x5 schedule, from Dec 6 2026)
     const int DAY = 24 * 3600;
-    const int T_IMBAL_OPEN  = 9 * 3600;                   // 09:00 ET
-    const int T_OPEN_BELL   = 9 * 3600 + 20 * 60;         // 09:20 ET (10m before 09:30)
+    const int T_IMBAL_OPEN  = 9 * 3600 + 5 * 60;         // 09:05 ET (20m before the 09:25 imbalances)
+    const int T_OPEN_BELL   = 9 * 3600 + 25 * 60;         // 09:25 ET (opening imbalances, 5m before 09:30)
     const int T_OPEN        = 9 * 3600 + 30 * 60;         // 09:30 ET
     const int T_CLOSE_IMBAL = 15 * 3600 + 30 * 60;        // 15:30 ET (20m before 15:50)
     const int T_CLOSE_BELL  = 15 * 3600 + 50 * 60;         // 15:50 ET (10m before 16:00)
