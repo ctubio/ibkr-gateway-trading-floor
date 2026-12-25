@@ -3,8 +3,8 @@
 void LogDebug(const std::string& msg);
 
 struct Tick {
-    double price;
-    double size;
+    double price = 0.0;
+    double size = 0.0;
     std::string time;
     std::string exchange;
 };
@@ -198,8 +198,8 @@ public:
 
             auto& buffer = tickBuffers_[conId];
             constexpr std::size_t maxTicks = 10000;
-            if (buffer.ticks.size() == maxTicks) {
-                buffer.ticks.erase(buffer.ticks.begin());
+            if (buffer.ticks.size() >= maxTicks) {
+                buffer.ticks.pop_front();
                 if (!buffer.overflowLogged) {
                     buffer.overflowLogged = true;
                     logOverflow = true;
@@ -211,9 +211,7 @@ public:
         }
 
         if (logOverflow)
-            UiDispatcher::instance().post([] {
-                LogDebug("Model tick buffer overflow; oldest ticks are being dropped");
-            });
+            LogDebug("Model tick buffer overflow; oldest ticks are being dropped");
         if (needWake)
             UiDispatcher::instance().post(
                 [this, conId] { flushTicks(conId); },
@@ -238,7 +236,7 @@ private:
         bool overflowLogged = false;
     };
 
-    DWORD uiThreadId_ = 0;
+    std::atomic<DWORD> uiThreadId_{0};
     std::mutex mutex_;
     std::set<Topic> dirty_;
     std::set<int> dirtyQuotes_;
@@ -356,102 +354,130 @@ private:
             flushPending_ = false;
         }
 
-        std::map<Topic, std::vector<std::function<void()>>> callbacksByTopic;
+        auto invokeSafe = [](auto&& fn, auto&&... args) {
+            try {
+                fn(std::forward<decltype(args)>(args)...);
+            } catch (const std::exception& e) {
+                LogDebug("Model subscriber exception: " + std::string(e.what()));
+            } catch (...) {
+                LogDebug("Model subscriber threw an unknown exception");
+            }
+        };
+
+        std::map<Topic, std::vector<std::pair<std::size_t, std::function<void()>>>> callbacksByTopic;
         for (Topic topic : dirty) {
             auto topicIt = subscribers_.find(topic);
             if (topicIt == subscribers_.end()) continue;
             auto& callbacks = callbacksByTopic[topic];
             callbacks.reserve(topicIt->second.size());
             for (const auto& [id, callback] : topicIt->second)
-                callbacks.push_back(callback);
+                callbacks.emplace_back(id, callback);
         }
 
         for (Topic topic : dirty) {
             auto callbacksIt = callbacksByTopic.find(topic);
             if (callbacksIt == callbacksByTopic.end()) continue;
-            const auto& callbacks = callbacksIt->second;
-            for (const auto& callback : callbacks)
-                callback();
+            for (const auto& [id, callback] : callbacksIt->second) {
+                auto live = subscribers_.find(topic);
+                if (live != subscribers_.end() && live->second.contains(id))
+                    invokeSafe(callback);
+            }
         }
 
-        std::map<int, std::vector<std::function<void()>>> quoteCallbacks;
+        std::map<int, std::vector<std::pair<std::size_t, std::function<void()>>>> quoteCallbacks;
         for (int conId : dirtyQuotes) {
             auto quoteIt = quoteSubscribers_.find(conId);
             if (quoteIt == quoteSubscribers_.end()) continue;
             auto& callbacks = quoteCallbacks[conId];
             callbacks.reserve(quoteIt->second.size());
             for (const auto& [id, callback] : quoteIt->second)
-                callbacks.push_back(callback);
+                callbacks.emplace_back(id, callback);
         }
-        std::vector<std::function<void(int)>> anyQuoteCallbacks;
+        std::vector<std::pair<std::size_t, std::function<void(int)>>> anyQuoteCallbacks;
         anyQuoteCallbacks.reserve(anyQuoteSubscribers_.size());
         for (const auto& [id, callback] : anyQuoteSubscribers_)
-            anyQuoteCallbacks.push_back(callback);
+            anyQuoteCallbacks.emplace_back(id, callback);
 
         for (int conId : dirtyQuotes) {
             auto callbacksIt = quoteCallbacks.find(conId);
             if (callbacksIt != quoteCallbacks.end()) {
-                for (const auto& callback : callbacksIt->second)
-                    callback();
+                for (const auto& [id, callback] : callbacksIt->second) {
+                    auto live = quoteSubscribers_.find(conId);
+                    if (live != quoteSubscribers_.end() && live->second.contains(id))
+                        invokeSafe(callback);
+                }
             }
-            for (const auto& callback : anyQuoteCallbacks)
-                callback(conId);
+            for (const auto& [id, callback] : anyQuoteCallbacks) {
+                if (anyQuoteSubscribers_.contains(id))
+                    invokeSafe(callback, conId);
+            }
         }
 
-        std::map<int, std::vector<std::function<void()>>> bookCallbacks;
+        std::map<int, std::vector<std::pair<std::size_t, std::function<void()>>>> bookCallbacks;
         for (int conId : dirtyBooks) {
             auto booksIt = bookSubscribers_.find(conId);
             if (booksIt == bookSubscribers_.end()) continue;
             auto& callbacks = bookCallbacks[conId];
             callbacks.reserve(booksIt->second.size());
             for (const auto& [id, callback] : booksIt->second)
-                callbacks.push_back(callback);
+                callbacks.emplace_back(id, callback);
         }
         for (int conId : dirtyBooks) {
             auto callbacksIt = bookCallbacks.find(conId);
             if (callbacksIt == bookCallbacks.end()) continue;
-            for (const auto& callback : callbacksIt->second)
-                callback();
+            for (const auto& [id, callback] : callbacksIt->second) {
+                auto live = bookSubscribers_.find(conId);
+                if (live != bookSubscribers_.end() && live->second.contains(id))
+                    invokeSafe(callback);
+            }
         }
 
-        std::map<int, std::vector<std::function<void()>>> pnlCallbacks;
+        std::map<int, std::vector<std::pair<std::size_t, std::function<void()>>>> pnlCallbacks;
         for (int conId : dirtyPnl) {
             auto pnlIt = pnlSubscribers_.find(conId);
             if (pnlIt == pnlSubscribers_.end()) continue;
             auto& callbacks = pnlCallbacks[conId];
             callbacks.reserve(pnlIt->second.size());
             for (const auto& [id, callback] : pnlIt->second)
-                callbacks.push_back(callback);
+                callbacks.emplace_back(id, callback);
         }
-        std::vector<std::function<void(int)>> anyPnlCallbacks;
+        std::vector<std::pair<std::size_t, std::function<void(int)>>> anyPnlCallbacks;
         anyPnlCallbacks.reserve(anyPnlSubscribers_.size());
         for (const auto& [id, callback] : anyPnlSubscribers_)
-            anyPnlCallbacks.push_back(callback);
+            anyPnlCallbacks.emplace_back(id, callback);
 
         for (int conId : dirtyPnl) {
             auto callbacksIt = pnlCallbacks.find(conId);
             if (callbacksIt != pnlCallbacks.end()) {
-                for (const auto& callback : callbacksIt->second)
-                    callback();
+                for (const auto& [id, callback] : callbacksIt->second) {
+                    auto live = pnlSubscribers_.find(conId);
+                    if (live != pnlSubscribers_.end() && live->second.contains(id))
+                        invokeSafe(callback);
+                }
             }
-            for (const auto& callback : anyPnlCallbacks)
-                callback(conId);
+            for (const auto& [id, callback] : anyPnlCallbacks) {
+                if (anyPnlSubscribers_.contains(id))
+                    invokeSafe(callback, conId);
+            }
         }
 
-        std::map<int, std::vector<std::function<void()>>> ordersForCallbacks;
+        std::map<int, std::vector<std::pair<std::size_t, std::function<void()>>>> ordersForCallbacks;
         for (int conId : dirtyOrdersFor) {
             auto ordersIt = ordersForSubscribers_.find(conId);
             if (ordersIt == ordersForSubscribers_.end()) continue;
             auto& callbacks = ordersForCallbacks[conId];
             callbacks.reserve(ordersIt->second.size());
             for (const auto& [id, callback] : ordersIt->second)
-                callbacks.push_back(callback);
+                callbacks.emplace_back(id, callback);
         }
         for (int conId : dirtyOrdersFor) {
             auto callbacksIt = ordersForCallbacks.find(conId);
             if (callbacksIt == ordersForCallbacks.end()) continue;
-            for (const auto& callback : callbacksIt->second)
-                callback();
+            for (const auto& [id, callback] : callbacksIt->second) {
+                auto live = ordersForSubscribers_.find(conId);
+                if (live != ordersForSubscribers_.end() && live->second.contains(id))
+                    invokeSafe(callback);
+            }
         }
     }
 
@@ -476,13 +502,22 @@ private:
 
         auto subscribersIt = tickSubscribers_.find(conId);
         if (subscribersIt == tickSubscribers_.end()) return;
-        std::vector<std::function<void(std::span<const Tick>)>> callbacks;
+        std::vector<std::pair<std::size_t, std::function<void(std::span<const Tick>)>>> callbacks;
         callbacks.reserve(subscribersIt->second.size());
         for (const auto& [id, callback] : subscribersIt->second)
-            callbacks.push_back(callback);
+            callbacks.emplace_back(id, callback);
         const std::span<const Tick> batch(ticks);
-        for (const auto& callback : callbacks)
-            callback(batch);
+        for (const auto& [id, callback] : callbacks) {
+            auto live = tickSubscribers_.find(conId);
+            if (live == tickSubscribers_.end() || !live->second.contains(id)) continue;
+            try {
+                callback(batch);
+            } catch (const std::exception& e) {
+                LogDebug("Model tick subscriber exception: " + std::string(e.what()));
+            } catch (...) {
+                LogDebug("Model tick subscriber threw an unknown exception");
+            }
+        }
     }
 
 };

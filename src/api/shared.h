@@ -15,7 +15,13 @@ static std::string EditText(HWND hWnd) {
 }
 
 static double EditNum(HWND hWnd) {
-    return hWnd ? std::atof(EditText(hWnd).c_str()) : 0.0;
+    if (!hWnd) return 0.0;
+    std::string text = EditText(hWnd);
+    if (text.empty()) return 0.0;
+    char* end = nullptr;
+    double val = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || !std::isfinite(val)) return 0.0;
+    return val;
 }
 
 static bool IsAllowedNumericEditCharacter(WPARAM wParam) {
@@ -32,7 +38,6 @@ void ApplyDarkModeToAllWindows() {
         GetWindowThreadProcessId(hWnd, &pid);
         if (pid == GetCurrentProcessId()) {
             ApplyDarkMode(hWnd);
-            InvalidateRect(hWnd, NULL, TRUE); // ← force repaint
             RedrawWindow(hWnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
         }
         return TRUE;
@@ -296,6 +301,14 @@ struct TsState {
     // ── Cached header double-buffer (avoids CreateCompatibleDC/Bitmap every paint) ──
     unique_hbitmap hbmHeader;
     unique_hdc hdcHeaderMem;
+    int headerBmpW = 0;
+
+    struct L2PaintFrame {
+        RECT cl = {};
+        double maxSize = 0.0;
+        double avg = 0.0;
+        ULONGLONG now = 0;
+    } l2PaintFrame;
 
     CaptionCache caption;
 };
@@ -314,9 +327,10 @@ static bool SetWindowTextAIfChanged(HWND hWnd, const std::string& newText) {
 static bool SetWindowTextWIfChanged(HWND hWnd, const std::wstring& newText) {
     if (!hWnd) return false;
     const int length = GetWindowTextLengthW(hWnd);
+    if (length < 0) return false;
     std::wstring current(static_cast<size_t>(length) + 1, L'\0');
     const int copied = GetWindowTextW(hWnd, current.data(), length + 1);
-    current.resize(static_cast<size_t>(copied));
+    current.resize(static_cast<size_t>(std::max(0, copied)));
     if (current == newText) return false;
     SetWindowTextW(hWnd, newText.c_str());
     InvalidateRect(hWnd, NULL, TRUE);
@@ -324,9 +338,18 @@ static bool SetWindowTextWIfChanged(HWND hWnd, const std::wstring& newText) {
 }
 
 static std::string FormatFixed(double value, int decimals, bool alwaysSign = false) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), alwaysSign ? "%+.*f" : "%.*f", decimals, value);
-    return std::string(buf);
+    if (!std::isfinite(value)) return "--";
+    int needed = std::snprintf(nullptr, 0, alwaysSign ? "%+.*f" : "%.*f", decimals, value);
+    if (needed <= 0) return "--";
+    if (needed < 64) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), alwaysSign ? "%+.*f" : "%.*f", decimals, value);
+        return std::string(buf, static_cast<size_t>(needed));
+    }
+    std::string out(static_cast<size_t>(needed) + 1, '\0');
+    std::snprintf(out.data(), out.size(), alwaysSign ? "%+.*f" : "%.*f", decimals, value);
+    out.resize(static_cast<size_t>(needed));
+    return out;
 }
 
 // ── Sparklines ───────────────────────────────────────────────────────────
@@ -359,13 +382,14 @@ void InitDarkBrushes() {
 }
 
 void SetWindowTaskbarId(HWND hWnd, const wchar_t* id) {
-    IPropertyStore* pps;
-    if (SUCCEEDED(SHGetPropertyStoreForWindow(hWnd, IID_PPV_ARGS(&pps)))) {
-        PROPVARIANT pv;
-        InitPropVariantFromString(id, &pv);
-        pps->SetValue(PKEY_AppUserModel_ID, pv);
-        pps->Commit();
-        PropVariantClear(&pv);
+    IPropertyStore* pps = nullptr;
+    if (SUCCEEDED(SHGetPropertyStoreForWindow(hWnd, IID_PPV_ARGS(&pps))) && pps) {
+        PROPVARIANT pv{};
+        if (SUCCEEDED(InitPropVariantFromString(id, &pv))) {
+            pps->SetValue(PKEY_AppUserModel_ID, pv);
+            pps->Commit();
+            PropVariantClear(&pv);
+        }
         pps->Release();
     }
 }
@@ -392,7 +416,6 @@ HWND StartGenericWindow(const char* className, const char* title, const wchar_t*
         if (hWnd && IsWindow(hWnd)) {
             if (IsIconic(hWnd)) {
                 ShowWindow(hWnd, SW_RESTORE);
-                SetForegroundWindow(hWnd);
             } else {
                 ShowWindow(hWnd, SW_SHOW);
             }
@@ -413,7 +436,7 @@ HWND StartGenericWindow(const char* className, const char* title, const wchar_t*
     DWORD dwStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
     if (hInst) { // coins window
         hWnd = CreateWindow(className, title, dwStyle, x, y, w, h, NULL, NULL, hInst, lpParam);
-        UpdateWindow(hWnd);
+        if (hWnd) UpdateWindow(hWnd);
     } else {
         DWORD dwExStyle = WS_EX_APPWINDOW;
         if (strcmp(className, ORDERS_CLASS_NAME)    == 0
@@ -467,16 +490,11 @@ HICON CreateGrayIcon(HICON hOriginal) {
     unique_hdc hdcMem(CreateCompatibleDC(screen.hdc));
     if (!hdcMem) return nullptr;
 
-    BITMAP bm;
+    BITMAP bm = {};
     if (!ii.hbmColor || GetObject(ii.hbmColor, sizeof(bm), &bm) != sizeof(bm)) return nullptr;
-
-    hbmGray.reset(CreateCompatibleBitmap(screen.hdc, bm.bmWidth, bm.bmHeight));
-    if (!hbmGray) return nullptr;
-    HGDIOBJ hbmOld = SelectObject(hdcMem.get(), hbmGray.get());
-    if (!hbmOld || hbmOld == HGDI_ERROR) return nullptr;
-
-    DrawIconEx(hdcMem.get(), 0, 0, hOriginal, bm.bmWidth, bm.bmHeight, 0, NULL, DI_NORMAL);
-    SelectObject(hdcMem.get(), hbmOld);
+    if (bm.bmWidth <= 0 || bm.bmHeight <= 0) return nullptr;
+    const size_t pixelCount = static_cast<size_t>(bm.bmWidth) * static_cast<size_t>(bm.bmHeight);
+    if (pixelCount > 1024 * 1024) return nullptr;
 
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
@@ -486,8 +504,20 @@ HICON CreateGrayIcon(HICON hOriginal) {
     bmi.bmiHeader.biBitCount    = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
 
-    std::vector<DWORD> pixels(bm.bmWidth * bm.bmHeight);
-    GetDIBits(hdcMem.get(), hbmGray.get(), 0, bm.bmHeight, pixels.data(), &bmi, DIB_RGB_COLORS);
+    void* dibBits = nullptr;
+    hbmGray.reset(CreateDIBSection(screen.hdc, &bmi, DIB_RGB_COLORS, &dibBits, NULL, 0));
+    if (!hbmGray || !dibBits) return nullptr;
+    std::memset(dibBits, 0, pixelCount * sizeof(DWORD));
+
+    HGDIOBJ hbmOld = SelectObject(hdcMem.get(), hbmGray.get());
+    if (!hbmOld || hbmOld == HGDI_ERROR) return nullptr;
+
+    DrawIconEx(hdcMem.get(), 0, 0, hOriginal, bm.bmWidth, bm.bmHeight, 0, NULL, DI_NORMAL);
+    SelectObject(hdcMem.get(), hbmOld);
+
+    std::vector<DWORD> pixels(pixelCount);
+    if (GetDIBits(hdcMem.get(), hbmGray.get(), 0, bm.bmHeight, pixels.data(), &bmi, DIB_RGB_COLORS) == 0)
+        return nullptr;
 
     for (auto& px : pixels) {
         BYTE r = (px >> 16) & 0xFF;
@@ -498,7 +528,8 @@ HICON CreateGrayIcon(HICON hOriginal) {
         px = ((a / 2) << 24) | (gray << 16) | (gray << 8) | gray;
     }
 
-    SetDIBits(hdcMem.get(), hbmGray.get(), 0, bm.bmHeight, pixels.data(), &bmi, DIB_RGB_COLORS);
+    if (SetDIBits(hdcMem.get(), hbmGray.get(), 0, bm.bmHeight, pixels.data(), &bmi, DIB_RGB_COLORS) == 0)
+        return nullptr;
 
     ICONINFO iiGray = { TRUE, ii.xHotspot, ii.yHotspot, ii.hbmMask, hbmGray.get() };
     HICON hGray = CreateIconIndirect(&iiGray);
@@ -594,7 +625,9 @@ LRESULT CALLBACK ListViewNoFlickerProc(HWND hList, UINT uMsg, WPARAM wParam, LPA
         RECT rc;
         GetClientRect(hList, &rc);
         HBRUSH hBr = (HBRUSH)GetStockObject(DC_BRUSH);
-        SetDCBrushColor(hdc, ListView_GetBkColor(hList));
+        COLORREF bkColor = ListView_GetBkColor(hList);
+        if (bkColor == CLR_NONE) bkColor = darkMode ? DM_BG : GetSysColor(COLOR_WINDOW);
+        SetDCBrushColor(hdc, bkColor);
 
         HWND hHeader = ListView_GetHeader(hList);
         int columnCount = hHeader ? Header_GetItemCount(hHeader) : 0;
@@ -617,6 +650,9 @@ LRESULT CALLBACK ListViewNoFlickerProc(HWND hList, UINT uMsg, WPARAM wParam, LPA
         }
         return 1;
     }
+    if (uMsg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hList, ListViewNoFlickerProc, uIdSubclass);
+    }
     return DefSubclassProc(hList, uMsg, wParam, lParam);
 }
 
@@ -633,6 +669,9 @@ static LRESULT CALLBACK ListViewForwardKey_SubclassProc(HWND hList, UINT uMsg, W
         RemoveWindowSubclass(hList, ListViewForwardKey_SubclassProc, uIdSubclass);
     }
     
+    if (uMsg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hList, ListViewNoFlickerProc, uIdSubclass);
+    }
     return DefSubclassProc(hList, uMsg, wParam, lParam);
 }
 
@@ -643,6 +682,8 @@ void RegisterWindowClass(HINSTANCE hInst, WNDPROC WndProc, const char* className
     InitDarkBrushes();
     HICON& offlineIcon = offlineIcons[std::string(className)];
     HICON& onlineIcon  = onlineIcons[std::string(className)];
+    if (onlineIcon) DestroyIcon(onlineIcon);
+    if (offlineIcon) DestroyIcon(offlineIcon);
     onlineIcon  = (HICON)LoadImage(hInst, MAKEINTRESOURCE(iconId), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     offlineIcon = CreateGrayIcon(onlineIcon);
     WNDCLASS wc = { 0 };
@@ -854,7 +895,9 @@ LRESULT HandleCommonMessages(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
             char className[256] = {};
             GetClassNameA(hWnd, className, sizeof(className));
 
-            HICON hIcon = api().isConnected() ? onlineIcons[std::string(className)] : offlineIcons[std::string(className)];
+            const auto& iconMap = api().isConnected() ? onlineIcons : offlineIcons;
+            auto iconIt = iconMap.find(std::string(className));
+            HICON hIcon = (iconIt != iconMap.end()) ? iconIt->second : NULL;
             SendMessage(hWnd, WM_SETICON, ICON_SMALL, (LPARAM)hIcon);
             SendMessage(hWnd, WM_SETICON, ICON_BIG,   (LPARAM)hIcon);
             Session_AddWindow(hWnd, lParam);
@@ -908,7 +951,10 @@ LRESULT HandleCommonMessages(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
             }
             if (className == MARKET_CLASS_NAME) {
                 TradingAPI::MarketInitData* data = (TradingAPI::MarketInitData*)GetWindowLongPtr(hWnd, GWLP_USERDATA);
-                if (data) delete data;
+                if (data) {
+                    SetWindowLongPtr(hWnd, GWLP_USERDATA, 0);
+                    delete data;
+                }
             }
             return 0;
         }
@@ -926,15 +972,19 @@ std::string FormatWithCommas(double value, bool showDecimals = true) {
     std::string s = showDecimals ? std::format("{:.2f}", value) : std::format("{:.0f}", value);
 
     // Find the decimal point
-    int dotPos = s.find('.');
+    size_t dotPos = s.find('.');
     if (dotPos == std::string::npos) dotPos = s.length();
 
     // If it's a negative number, don't put a comma after the minus sign!
-    int start = (value < 0.0) ? 1 : 0;
+    size_t start = (value < 0.0) ? 1 : 0;
 
     // Insert commas every 3 characters moving left from the decimal point
-    for (int i = dotPos - 3; i > start; i -= 3) {
-        s.insert(i, ",");
+    if (dotPos > start + 3) {
+        for (size_t i = dotPos - 3; i > start; ) {
+            s.insert(i, ",");
+            if (i <= start + 3) break;
+            i -= 3;
+        }
     }
 
     return s;
@@ -990,8 +1040,7 @@ std::string formatVolume(long long volume) {
 
     auto formatScaled = [](double value, char suffix) -> std::string {
         char buf[32];
-        // 1 decimal place, but drop it if it's a whole number (e.g. "5M" not "5.0M")
-        if ((suffix == 'K' && value >= 1) || std::fabs(value - std::round(value)) < 0.05) {
+        if (suffix == 'K' || std::fabs(value - std::round(value)) < 0.05) {
             std::snprintf(buf, sizeof(buf), "%.0f%c", value, suffix);
         } else {
             std::snprintf(buf, sizeof(buf), "%.1f%c", value, suffix);
@@ -1001,9 +1050,9 @@ std::string formatVolume(long long volume) {
 
     if (volume >= TRILLION) {
         return formatScaled(static_cast<double>(volume) / TRILLION, 'T');
-    } else if (volume >= BILLION) {
+    } else if (volume >= 999'950'000LL) {
         return formatScaled(static_cast<double>(volume) / BILLION, 'B');
-    } else if (volume >= MILLION) {
+    } else if (volume >= 999'950LL) {
         return formatScaled(static_cast<double>(volume) / MILLION, 'M');
     } else if (volume >= THOUSAND) {
         return formatScaled(static_cast<double>(volume) / THOUSAND, 'K');
@@ -1017,11 +1066,12 @@ void CenterEditText(HWND hEdit) {
     RECT erc = {};
     GetClientRect(hEdit, &erc);
     HDC hdc = GetDC(hEdit);
+    if (!hdc) return;
     HFONT hFont = (HFONT)SendMessage(hEdit, WM_GETFONT, 0, 0);
     HGDIOBJ oldFont = SelectObject(hdc, hFont ? hFont : GetStockObject(SYSTEM_FONT));
     TEXTMETRICA tm = {};
     GetTextMetricsA(hdc, &tm);
-    SelectObject(hdc, oldFont);
+    if (oldFont && oldFont != HGDI_ERROR) SelectObject(hdc, oldFont);
     ReleaseDC(hEdit, hdc);
     int pad = std::max(0, (int)((erc.bottom - erc.top) - tm.tmHeight) / 2 - 2);
     RECT rect = { 0, pad, erc.right, erc.bottom - pad };

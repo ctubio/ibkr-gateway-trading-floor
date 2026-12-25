@@ -37,14 +37,23 @@ struct AlertsEditState {
 };
 static AlertsEditState alertsEditState;
 
+static double AlertPrice_Parse(const std::string& s) {
+    if (s.empty()) return 0.0;
+    double v = 0.0;
+    auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || ptr != s.data() + s.size() || !std::isfinite(v) || v < 0.0)
+        return 0.0;
+    return v;
+}
+
 static void Alerts_Reload(int resetConId = 0) {
     std::vector<TradingAPI::PriceAlert> alerts;
     for (const auto& entry : Settings_Alerts_LoadAll()) {
         TradingAPI::PriceAlert alert;
         alert.symbol = entry.symbol;
         alert.conId = entry.conId;
-        alert.up = std::atof(entry.upStr.c_str());
-        alert.down = std::atof(entry.downStr.c_str());
+        alert.up = AlertPrice_Parse(entry.upStr);
+        alert.down = AlertPrice_Parse(entry.downStr);
         alert.upComment = entry.upComment;
         alert.downComment = entry.downComment;
         alerts.push_back(std::move(alert));
@@ -77,6 +86,7 @@ static std::string AlertComment_Get(HWND edit) {
     if (!edit) return "";
     try {
         const int len = GetWindowTextLengthW(edit);
+        if (len <= 0) return "";
         std::wstring wide(static_cast<size_t>(len), L'\0');
         if (GetWindowTextW(edit, wide.data(), len + 1) == 0) return "";
         return AlertComment_Normalize(WideToString(wide));
@@ -155,6 +165,18 @@ static void AlertEditor_SaveAndClose(HWND hWnd) {
     };
     std::string upStr   = trim(std::move(upText));
     std::string downStr = trim(std::move(downText));
+
+    auto validAlertPrice = [](const std::string& s) -> bool {
+        if (s.empty()) return true;
+        double v = 0.0;
+        auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+        return ec == std::errc{} && ptr == s.data() + s.size() && std::isfinite(v) && v >= 0.0;
+    };
+    if (!validAlertPrice(upStr) || !validAlertPrice(downStr)) {
+        MessageBoxA(hWnd, "Alert prices must be valid non-negative numbers (or empty to remove).",
+                    "Invalid Alert Price", MB_OK | MB_ICONWARNING);
+        return;
+    }
 
     if (!alertsEditState.symbol.empty() && alertsEditState.conId > 0) {
         Settings_Alerts_Save(alertsEditState.symbol, alertsEditState.conId,
@@ -314,14 +336,15 @@ void StartAlertEditor(const std::string& symbol, int conId, double price) {
     HWND hWnd = StartGenericWindow(ALERTS_EDITOR_CLASS_NAME, "Edit Alerts", L"TWSAPIClientTradingFloor.Alerts", 530, 135);
     if (hWnd) {
         RECT rect = { 0, 0, 506, 101 };
-        AdjustWindowRectEx(&rect,
-                           GetWindowLong(hWnd, GWL_STYLE),
-                           FALSE,
-                           GetWindowLong(hWnd, GWL_EXSTYLE));
-        int w = rect.right - rect.left;
-        int h = rect.bottom - rect.top;
-        SetWindowPos(hWnd, NULL, 0, 0, w, h,
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (AdjustWindowRectEx(&rect,
+                               GetWindowLong(hWnd, GWL_STYLE),
+                               FALSE,
+                               GetWindowLong(hWnd, GWL_EXSTYLE))) {
+            int w = rect.right - rect.left;
+            int h = rect.bottom - rect.top;
+            SetWindowPos(hWnd, NULL, 0, 0, w, h,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         AlertEditor_Populate(hWnd, symbol, conId, price);
     }
 }
@@ -453,6 +476,7 @@ LRESULT CALLBACK WndProcAlertNotification(HWND hWnd, UINT message, WPARAM wParam
         case WM_CREATE: {
             CREATESTRUCT* cs = (CREATESTRUCT*)lParam;
             AlertPopupData* data = (AlertPopupData*)cs->lpCreateParams;
+            if (!data) return -1;
             SetWindowLongPtr(hWnd, GWLP_USERDATA, (LONG_PTR)data);
 
             int popupH = data->comment.empty() ? 127 : 167;
@@ -568,7 +592,10 @@ LRESULT CALLBACK WndProcAlertNotification(HWND hWnd, UINT message, WPARAM wParam
 
         case WM_DESTROY: {
             AlertPopupData* data = (AlertPopupData*)GetWindowLongPtr(hWnd, GWLP_USERDATA);
-            if (data) delete data;
+            if (data) {
+                SetWindowLongPtr(hWnd, GWLP_USERDATA, 0);
+                delete data;
+            }
             break;
         }
     }

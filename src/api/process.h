@@ -36,11 +36,16 @@ static std::string GetProcessFullPath(DWORD pid) {
 // (case-insensitive prefix match). Catches TWS/IB Gateway's self-update
 // helper process(es) regardless of what IBKR names them for a given build,
 // PIDProcessRunning() alone only matches the fixed names we already know.
+static std::string ToLowerAscii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
 static bool IsAnyProcessRunningUnder(const std::string& rootDir) {
     if (rootDir.empty()) return false;
 
-    std::string rootLower = rootDir;
-    std::transform(rootLower.begin(), rootLower.end(), rootLower.begin(), ::tolower);
+    std::string rootLower = ToLowerAscii(rootDir);
     if (rootLower.back() != '\\') rootLower += '\\';
 
     HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -50,9 +55,8 @@ static bool IsAnyProcessRunningUnder(const std::string& rootDir) {
     bool found = false;
     if (Process32First(hSnap, &pe)) {
         do {
-            std::string imgPath = GetProcessFullPath(pe.th32ProcessID);
+            std::string imgPath = ToLowerAscii(GetProcessFullPath(pe.th32ProcessID));
             if (imgPath.empty()) continue;
-            std::transform(imgPath.begin(), imgPath.end(), imgPath.begin(), ::tolower);
             if (imgPath.rfind(rootLower, 0) == 0) { found = true; break; }
         } while (Process32Next(hSnap, &pe));
     }
@@ -67,6 +71,30 @@ struct WindowFinderData {
     std::vector<HWND> foundWindows; // Now using a vector to store multiple handles
 };
 
+static std::wstring GetWindowTitleSafeW(HWND hwnd) {
+    DWORD_PTR len = 0;
+    if (!SendMessageTimeoutW(hwnd, WM_GETTEXTLENGTH, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, &len))
+        return {};
+    if (len == 0 || len > 4096) return {};
+    std::wstring buf(static_cast<size_t>(len) + 1, L'\0');
+    DWORD_PTR copied = 0;
+    if (!SendMessageTimeoutW(hwnd, WM_GETTEXT, buf.size(), reinterpret_cast<LPARAM>(buf.data()),
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, &copied))
+        return {};
+    buf.resize(std::min<size_t>(static_cast<size_t>(copied), static_cast<size_t>(len)));
+    return buf;
+}
+
+static std::string GetWindowTitleSafeA(HWND hwnd) {
+    char title[256] = {};
+    DWORD_PTR copied = 0;
+    if (!SendMessageTimeoutA(hwnd, WM_GETTEXT, sizeof(title), reinterpret_cast<LPARAM>(title),
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, &copied))
+        return {};
+    title[sizeof(title) - 1] = '\0';
+    return std::string(title);
+}
+
 // Callback function to evaluate each window
 BOOL CALLBACK EnumAnyWindowsCallback(HWND hwnd, LPARAM lParam) {
     WindowFinderData* data = reinterpret_cast<WindowFinderData*>(lParam);
@@ -74,59 +102,28 @@ BOOL CALLBACK EnumAnyWindowsCallback(HWND hwnd, LPARAM lParam) {
     GetWindowThreadProcessId(hwnd, &processId);
 
     if (data->targetPID == processId) {
-        // Get the length of the window's title
-        int textLength = GetWindowTextLengthW(hwnd);
-        
-        if (textLength > 0) {
-            // Allocate a buffer to hold the title text
-            std::vector<wchar_t> titleBuffer(textLength + 1);
-            GetWindowTextW(hwnd, titleBuffer.data(), textLength + 1);
-            
-            // Convert to a C++ wstring for easy searching
-            std::wstring windowTitle(titleBuffer.data());
-            
-            // Check if the title contains '@' OR 'U423'
-            //bool containsAtSymbol = (windowTitle.find(L"@") != std::wstring::npos);
-            //bool containsU423 = (windowTitle.find(L"Interactive Brokers") != std::wstring::npos);
-            //bool containsGateway = (windowTitle.find(L"IBKR Gateway") != std::wstring::npos);
+        std::wstring windowTitle = GetWindowTitleSafeW(hwnd);
+        if (!windowTitle.empty()) {
             bool containsToolkit       = (windowTitle.find(L"ToolkitWindow") != std::wstring::npos);
             bool containsPortfolio     = (windowTitle.find(L"Portfolio") != std::wstring::npos);
             bool containsLoading       = (windowTitle.find(L"Loading") != std::wstring::npos);
             bool containsLoginMessages = (windowTitle.find(L"Login Messages") != std::wstring::npos);
 
-            // Only add the window if it matches your specific criteria
-            //if (containsAtSymbol || containsU423 || containsGateway) {
             if (data->swState == SW_HIDE || (!containsToolkit && !containsLoading && !containsPortfolio && !containsLoginMessages)) {
                 data->foundWindows.push_back(hwnd);
             }
         }
     }
     
-    return TRUE; // Continue enumerating
+    return TRUE;
 }
 
 std::string GetGatewayPath() {
-    HKEY hKey;
-    std::string fullPath = std::format("{}\\{}", APP_REG_ROOT, SETTINGS_CLASS_NAME);
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, fullPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-        char path[MAX_PATH] = {};
-        DWORD size = sizeof(path);
-        if (RegQueryValueExA(hKey, "Gateway_Path", NULL, NULL, (LPBYTE)path, &size) == ERROR_SUCCESS && strlen(path) > 0) {
-            RegCloseKey(hKey);
-            return std::string(path);
-        }
-        RegCloseKey(hKey);
-    }
-    return "";
+    return RegGetString(SETTINGS_CLASS_NAME, "Gateway_Path", "");
 }
 
 void SaveGatewayPath(const std::string& path) {
-    HKEY hKey;
-    std::string fullPath = std::format("{}\\{}", APP_REG_ROOT, SETTINGS_CLASS_NAME);
-    if (RegCreateKeyExA(HKEY_CURRENT_USER, fullPath.c_str(), 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
-        RegSetValueExA(hKey, "Gateway_Path", 0, REG_SZ, (const BYTE*)path.c_str(), (DWORD)path.size() + 1);
-        RegCloseKey(hKey);
-    }
+    RegSetString(SETTINGS_CLASS_NAME, "Gateway_Path", path);
 }
 
 std::string AskGatewayPath(HWND hWnd) {
@@ -154,7 +151,7 @@ std::string AskGatewayPath(HWND hWnd) {
     ofn.nMaxFile        = sizeof(path);
     ofn.lpstrTitle      = "Locate ibgateway.exe or tws.exe";
     ofn.lpstrInitialDir = folder;
-    ofn.Flags           = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    ofn.Flags           = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameA(&ofn)) return std::string(path);
     return "";
 }
@@ -164,30 +161,47 @@ bool alreadyEnsureGatewayRunning = false;
 bool ensureGatewayLoggedInOnce = false;
 
 bool EnsureGatewayRunning(HWND hWnd) {
-    if (alreadyEnsureGatewayRunning || !autoGateway) return alreadyEnsureGatewayRunning/*false*/;
+    if (!autoGateway) return false;
+    if (alreadyEnsureGatewayRunning) return true;
 
     std::string installRoot = pathGateway.empty() ? "" : std::filesystem::path(pathGateway).parent_path().string();
 
     if (PIDProcessRunning("ibgateway.exe") > 0 || PIDProcessRunning("tws.exe") > 0 || (!installRoot.empty() && IsAnyProcessRunningUnder(installRoot)))
         return true;
 
-    alreadyEnsureGatewayRunning = true; //EnsureOnceFlag guard(alreadyEnsureGatewayRunning);
-    if (pathGateway.empty() || GetFileAttributesA(pathGateway.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    DWORD attrs = pathGateway.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesA(pathGateway.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
         MessageBoxA(hWnd, "TWS or IB Gateway not found.\nPlease locate tws.exe or ibgateway.exe.", "TWS or IB Gateway Not Found", MB_OK | MB_ICONINFORMATION);
-        pathGateway = AskGatewayPath(hWnd);
-        if (pathGateway.empty()) return false;
+        std::string chosen = AskGatewayPath(hWnd);
+        if (chosen.empty()) return false;
+        pathGateway = std::move(chosen);
         SaveGatewayPath(pathGateway);
     }
-    LogDebug("Running " + std::filesystem::path(pathGateway).filename().string() + ", please login..");
+    DWORD execAttrs = GetFileAttributesA(pathGateway.c_str());
+    if (execAttrs == INVALID_FILE_ATTRIBUTES || (execAttrs & FILE_ATTRIBUTE_DIRECTORY))
+        return false;
+
     ensureGatewayLoggedInOnce = false;
-    ShellExecuteA(NULL, "open", pathGateway.c_str(), NULL, NULL, SW_SHOW);
+    HINSTANCE res = ShellExecuteA(NULL, "open", pathGateway.c_str(), NULL, NULL, SW_SHOW);
+    if (reinterpret_cast<INT_PTR>(res) <= 32) {
+        LogDebug("Failed to launch " + std::filesystem::path(pathGateway).filename().string());
+        return false;
+    }
+    alreadyEnsureGatewayRunning = true;
+    LogDebug("Running " + std::filesystem::path(pathGateway).filename().string() + ", please login..");
     return true;
 }
 
 // Helper function to send a string as keyboard input
 void SendString(const std::string& text) {
-    const std::wstring wideText = StringToWide(text);
+    std::wstring wideText;
+    try {
+        wideText = StringToWide(text);
+    } catch (...) {
+        return;
+    }
     std::vector<INPUT> inputs;
+    inputs.reserve(wideText.size() * 2);
     for (wchar_t c : wideText) {
         INPUT input = {0};
         input.type = INPUT_KEYBOARD;
@@ -198,7 +212,12 @@ void SendString(const std::string& text) {
         input.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
         inputs.push_back(input);
     }
-    SendInput(inputs.size(), inputs.data(), sizeof(INPUT));
+    if (!inputs.empty())
+        SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+    if (!wideText.empty())
+        SecureZeroMemory(wideText.data(), wideText.size() * sizeof(wchar_t));
+    if (!inputs.empty())
+        SecureZeroMemory(inputs.data(), inputs.size() * sizeof(INPUT));
 }
 
 // Helper function to simulate a specific virtual key (like VK_TAB or VK_RETURN)
@@ -218,48 +237,59 @@ void SendKey(WORD vKey) {
 }
 
 void EnsureGatewayLoggedIn(HWND hWnd) {
+    (void)hWnd;
     if (ensureGatewayLoggedInOnce || !autoGateway || pathGateway.empty()) return;
 
     std::string filename = std::filesystem::path(pathGateway).filename().string();
-    if (filename != "ibgateway.exe" && filename != "tws.exe") return;
+    std::string filenameLower = ToLowerAscii(filename);
+    if (filenameLower != "ibgateway.exe" && filenameLower != "tws.exe") return;
 
     std::string username, password;
     if (!Credentials_Load(username, password) || username.empty() || password.empty()) {
+        if (!username.empty()) SecureZeroMemory(username.data(), username.size());
+        if (!password.empty()) SecureZeroMemory(password.data(), password.size());
         LogDebug("EnsureGatewayLoggedIn: no saved credentials, skipping auto-login.");
         return;
     }
 
     DWORD pid = PIDProcessRunning(filename.c_str());
-    if (pid == 0) return;
+    if (pid != 0) {
+        WindowFinderData data;
+        data.targetPID = pid;
+        data.swState = SW_SHOW;
+        
+        EnumWindows(EnumAnyWindowsCallback, reinterpret_cast<LPARAM>(&data));
 
-    WindowFinderData data;
-    data.targetPID = pid;
-    data.swState = SW_SHOW;
-    
-    EnumWindows(EnumAnyWindowsCallback, reinterpret_cast<LPARAM>(&data));
-
-    for (HWND hwnd : data.foundWindows) {
-        char title[256] = {};
-        GetWindowTextA(hwnd, title, sizeof(title));
-        std::string titleStr(title);
-        if (titleStr.find("Login") != std::string::npos) {
-            LogDebug("Found login window: " + titleStr);
-            ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
-            Sleep(100);
-            if (GetForegroundWindow() == hwnd) {
-                SendString(username);
-                Sleep(50);
-                SendKey(VK_TAB);
-                Sleep(50);
-                SendString(password);
-                Sleep(50);
-                SendKey(VK_RETURN);
-                ensureGatewayLoggedInOnce = true;
+        for (HWND hwnd : data.foundWindows) {
+            std::string titleStr = GetWindowTitleSafeA(hwnd);
+            if (titleStr.find("Login") != std::string::npos) {
+                LogDebug("Found login window: " + titleStr);
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+                Sleep(100);
+                if (GetForegroundWindow() == hwnd) {
+                    SendString(username);
+                    Sleep(50);
+                    if (GetForegroundWindow() == hwnd) {
+                        SendKey(VK_TAB);
+                        Sleep(50);
+                        if (GetForegroundWindow() == hwnd) {
+                            SendString(password);
+                            Sleep(50);
+                            if (GetForegroundWindow() == hwnd) {
+                                SendKey(VK_RETURN);
+                                ensureGatewayLoggedInOnce = true;
+                            }
+                        }
+                    }
+                }
+                break;
             }
-            break;
         }
     }
+
+    SecureZeroMemory(username.data(), username.size());
+    SecureZeroMemory(password.data(), password.size());
 }
 
 struct EnumData {
@@ -281,9 +311,7 @@ BOOL CALLBACK EnumTWSMainWindowProc(HWND hWnd, LPARAM lParam) {
             return TRUE; 
         }
 
-        char windowTitle[256] = {0};
-        GetWindowTextA(hWnd, windowTitle, sizeof(windowTitle));
-        std::string title(windowTitle);
+        std::string title = GetWindowTitleSafeA(hWnd);
 
         if (title.empty()) {
             return TRUE;
@@ -315,11 +343,9 @@ void KillGateway() {
                 EnumWindows(EnumTWSMainWindowProc, reinterpret_cast<LPARAM>(&data));
 
                 if (data.hMainWindow) {
-                    // How to verify: Check if the window handle is valid
-                    // Send WM_CLOSE specifically to the main container frame
                     PostMessage(data.hMainWindow, WM_CLOSE, 0, 0);
+                    break;
                 }
-                break;
             }
         } while (Process32Next(hSnap, &pe));
     }
@@ -327,6 +353,7 @@ void KillGateway() {
 }
 
 static void ToggleTWS(int swState) {
+    if (pathGateway.empty()) return;
     DWORD pid = PIDProcessRunning(std::filesystem::path(pathGateway).filename().string().c_str());
     if (pid == 0) return;
 
@@ -348,9 +375,14 @@ static void ToggleTWS(int swState) {
 }
 
 LONG WINAPI WindowsCrashHandler(EXCEPTION_POINTERS* exceptionInfo) {
-    DWORD code = exceptionInfo->ExceptionRecord->ExceptionCode;
-    std::string errorType = "UNKNOWN CRITICAL EXCEPTION";
-    
+    DWORD code = 0;
+    PVOID addr = nullptr;
+    if (exceptionInfo && exceptionInfo->ExceptionRecord) {
+        code = exceptionInfo->ExceptionRecord->ExceptionCode;
+        addr = exceptionInfo->ExceptionRecord->ExceptionAddress;
+    }
+
+    const char* errorType = "UNKNOWN CRITICAL EXCEPTION";
     switch (code) {
         case EXCEPTION_ACCESS_VIOLATION:
             errorType = "EXCEPTION_ACCESS_VIOLATION (Null pointer dereference or invalid memory access)";
@@ -364,20 +396,18 @@ LONG WINAPI WindowsCrashHandler(EXCEPTION_POINTERS* exceptionInfo) {
         case EXCEPTION_STACK_OVERFLOW:
             errorType = "EXCEPTION_STACK_OVERFLOW (Infinite recursion or exhausted stack space)";
             break;
-        case 0xE06D7363: // Magical Microsoft C++ Exception Code
-            errorType = "Unhandled C++ Exception (thrown via throw keyword, missed by try/catch)";
+        case 0xE06D7363:
+            errorType = "Unhandled C++ Exception";
             break;
     }
 
-    std::stringstream ss;
-    ss << "!!! CRITICAL APPLICATION CRASH !!!\n\n"
-       << "Exception Code: 0x" << std::hex << code << "\n"
-       << "Description: " << errorType << "\n"
-       << "Fault Address: 0x" << exceptionInfo->ExceptionRecord->ExceptionAddress << "\n\n";
-
-    // Alert the developer instantly via Windows Pop-up
-    MessageBoxA(NULL, ss.str().c_str(), "Gateway Fatal Error", MB_ICONERROR | MB_OK);
-
-    // Tell Windows to close the application cleanly now that we handled it
-    return EXCEPTION_EXECUTE_HANDLER; 
+    char buf[512] = {};
+    std::snprintf(buf, sizeof(buf),
+                  "!!! CRITICAL APPLICATION CRASH !!!\n\n"
+                  "Exception Code: 0x%08lX\n"
+                  "Description: %s\n"
+                  "Fault Address: %p\n\n",
+                  static_cast<unsigned long>(code), errorType, addr);
+    MessageBoxA(NULL, buf, "Gateway Fatal Error", MB_ICONERROR | MB_OK);
+    return EXCEPTION_EXECUTE_HANDLER;
 }

@@ -29,14 +29,15 @@ public:
                                 Tick baselineMs = DEFAULT_BASELINE_MS,
                                 size_t minRecentSamples = DEFAULT_MIN_RECENT_SAMPLES,
                                 double minBaselineAmount = DEFAULT_MIN_BASELINE_AMOUNT)
-        : recentMs_(recentMs), baselineMs_(baselineMs),
+        : recentMs_(recentMs > 0 ? recentMs : DEFAULT_RECENT_MS),
+          baselineMs_(baselineMs > (recentMs > 0 ? recentMs : DEFAULT_RECENT_MS)
+                          ? baselineMs
+                          : ((recentMs > 0 ? recentMs : DEFAULT_RECENT_MS) + 1ULL)),
           minRecentSamples_(minRecentSamples), minBaselineAmount_(minBaselineAmount) {}
 
     // Feed one sample. Samples must be added in non-decreasing time order.
     void add(Tick now, double amount) {
-        // trackingStart is set when the first sample arrives after construction
-        // or clear(); pruning never resets it, so ready() can't flip-flop at
-        // the baseline boundary.
+        if (!std::isfinite(amount)) return;
         if (!tracking_) {
             trackingStart_ = now;
             tracking_ = true;
@@ -77,9 +78,12 @@ public:
         if (recentCount < minRecentSamples_) return 0.0;
         const double recentSec   = recentMs_ / 1000.0;
         const double baselineSec = (baselineMs_ - recentMs_) / 1000.0;
+        if (recentSec <= 0.0 || baselineSec <= 0.0) return 0.0;
         const double recentRate   = sumRecent_   / recentSec;
         const double baselineRate = std::max(sumBaseline_, minBaselineAmount_) / baselineSec;
-        return std::min(9.9, recentRate / baselineRate);
+        const double r = recentRate / baselineRate;
+        if (!std::isfinite(r) || r < 0.0) return 0.0;
+        return std::min(9.9, r);
     }
 
 private:
@@ -101,6 +105,12 @@ private:
             sumBaseline_ -= a;
             history_.pop_front();
             if (boundaryIdx_ > 0) --boundaryIdx_;
+        }
+        if (history_.empty()) {
+            sumTotal_ = sumRecent_ = sumBaseline_ = 0.0;
+        } else {
+            if (boundaryIdx_ == history_.size()) sumRecent_ = 0.0;
+            if (boundaryIdx_ == 0) sumBaseline_ = 0.0;
         }
     }
 

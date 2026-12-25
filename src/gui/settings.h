@@ -102,14 +102,18 @@ static void Settings_SaveCredentialsFromUI(HWND hWnd) {
     std::string username = EditText(GetDlgItem(hWnd, ID_SETTINGS_USERNAME));
     std::string password = EditText(GetDlgItem(hWnd, ID_SETTINGS_PASSWORD));
     Credentials_Save(username, password);
+    if (!username.empty()) SecureZeroMemory(username.data(), username.size());
+    if (!password.empty()) SecureZeroMemory(password.data(), password.size());
 }
 
 static void Settings_SaveOpenClawHookFromUI(HWND hWnd) {
     std::string token = EditText(GetDlgItem(hWnd, ID_SETTINGS_OPENCLAW_HOOK));
     size_t b = token.find_first_not_of(" \t\r\n");
     size_t e = token.find_last_not_of(" \t\r\n");
-    token = (b == std::string::npos) ? std::string() : token.substr(b, e - b + 1);
-    Credentials_SaveSecret(OPENCLAW_CRED_TARGET, token);
+    std::string trimmed = (b == std::string::npos) ? std::string() : token.substr(b, e - b + 1);
+    Credentials_SaveSecret(OPENCLAW_CRED_TARGET, trimmed);
+    if (!trimmed.empty()) SecureZeroMemory(trimmed.data(), trimmed.size());
+    if (!token.empty()) SecureZeroMemory(token.data(), token.size());
 }
 
 enum class SettingType {
@@ -207,13 +211,22 @@ static void SaveSetting(HWND hWnd, const SettingDescriptor& setting) {
         case SettingType::Integer: {
             int& value = *std::get<int*>(setting.value);
             const std::string text = EditText(control);
-            if (!text.empty()) value = std::atoi(text.c_str());
+            if (!text.empty()) {
+                int parsed = 0;
+                auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), parsed);
+                if (ec == std::errc{} && ptr == text.data() + text.size())
+                    value = parsed;
+            }
             RegSetDword(SETTINGS_CLASS_NAME, setting.key, static_cast<DWORD>(value));
             break;
         }
         case SettingType::Decimal: {
             double& value = *std::get<double*>(setting.value);
-            if (GetWindowTextLengthA(control) > 0) value = EditNum(control);
+            if (GetWindowTextLengthA(control) > 0) {
+                double parsed = EditNum(control);
+                if (std::isfinite(parsed) && parsed >= 0.0)
+                    value = parsed;
+            }
             Settings_SaveFloat(setting.key, value);
             break;
         }
@@ -233,7 +246,11 @@ static void SaveSettingsFromUI(HWND hWnd) {
 }
 
 static bool RunRegExe(const std::string& args) {
-    std::string command = "reg.exe " + args;
+    char sysDir[MAX_PATH] = {};
+    if (GetSystemDirectoryA(sysDir, sizeof(sysDir)) == 0)
+        return false;
+    std::string appPath = std::string(sysDir) + "\\reg.exe";
+    std::string command = "\"" + appPath + "\" " + args;
     command.push_back('\0');
 
     STARTUPINFOA si = { sizeof(si) };
@@ -241,15 +258,17 @@ static bool RunRegExe(const std::string& args) {
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi = { 0 };
 
-    if (!CreateProcessA(NULL, command.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW,
+    if (!CreateProcessA(appPath.c_str(), command.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW,
                         NULL, NULL, &si, &pi))
         return false;
 
-    DWORD waitResult = WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD waitResult = WaitForSingleObject(pi.hProcess, 30000);
     DWORD exitCode = 1;
     bool succeeded = waitResult == WAIT_OBJECT_0 &&
                      GetExitCodeProcess(pi.hProcess, &exitCode) &&
                      exitCode == 0;
+    if (waitResult == WAIT_TIMEOUT)
+        TerminateProcess(pi.hProcess, 1);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     return succeeded;
@@ -332,6 +351,8 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                 if (Credentials_Load(savedUsername, savedPassword)) {
                     SetWindowTextA(hUsernameEdit, savedUsername.c_str());
                     SetWindowTextA(hPasswordEdit, savedPassword.c_str());
+                    if (!savedUsername.empty()) SecureZeroMemory(savedUsername.data(), savedUsername.size());
+                    if (!savedPassword.empty()) SecureZeroMemory(savedPassword.data(), savedPassword.size());
                 }
             }
 
@@ -353,7 +374,8 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             // Enumerate all system voices and fill the combo
             settingsVoices = TTS_EnumerateVoices();
             std::string savedTokenA = Settings_LoadTtsVoice();
-            std::wstring savedToken = StringToWide(savedTokenA);
+            std::wstring savedToken;
+            try { savedToken = StringToWide(savedTokenA); } catch (...) {}
 
             int selectIdx = -1;      // index to pre-select
             int herenaIdx = -1;      // fallback: first Herena/Catalan entry
@@ -385,8 +407,10 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             HWND hHookEdit = MakeRow("Token:", ID_SETTINGS_OPENCLAW_HOOK, m, y, 50, 147, false, ES_PASSWORD);
             {
                 std::string savedToken;
-                if (Credentials_LoadSecret(OPENCLAW_CRED_TARGET, savedToken))
+                if (Credentials_LoadSecret(OPENCLAW_CRED_TARGET, savedToken)) {
                     SetWindowTextA(hHookEdit, savedToken.c_str());
+                    if (!savedToken.empty()) SecureZeroMemory(savedToken.data(), savedToken.size());
+                }
             }
 
             y = m;
@@ -443,8 +467,9 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             if (LOWORD(wParam) == ID_SETTINGS_GATEWAY_PATH) {
                 HWND hPathEdit = GetDlgItem(hWnd, ID_SETTINGS_GATEWAY_PATH_EDIT);
                 if (hPathEdit != NULL) {
-                    pathGateway = AskGatewayPath(hWnd);
-                    if (!pathGateway.empty()) {
+                    std::string chosen = AskGatewayPath(hWnd);
+                    if (!chosen.empty()) {
+                        pathGateway = std::move(chosen);
                         SaveGatewayPath(pathGateway);
                         SetWindowTextA(hPathEdit, pathGateway.c_str());
                     }
@@ -473,9 +498,11 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                 int idx = (int)SendMessage(hCombo, CB_GETCURSEL, 0, 0);
                 if (idx >= 0 && idx < (int)settingsVoices.size()) {
                     const std::wstring& tid = settingsVoices[idx].tokenId;
-                    std::string tidA = WideToString(tid);
-                    Settings_SaveTtsVoice(tidA);
-                    api().model().markDirty(Topic::TtsVoice);
+                    try {
+                        std::string tidA = WideToString(tid);
+                        Settings_SaveTtsVoice(tidA);
+                        api().model().markDirty(Topic::TtsVoice);
+                    } catch (...) {}
                 }
             }
             if (LOWORD(wParam) == ID_SETTINGS_BACKUP_DOWNLOAD) {
@@ -488,16 +515,20 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                 ofn.nMaxFile = sizeof(szFile);
                 ofn.lpstrFilter = "Registry Files (*.reg)\0*.reg\0All Files (*.*)\0*.*\0";
                 ofn.lpstrDefExt = "reg";
-                ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT;
+                ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
 
                 if (GetSaveFileNameA(&ofn)) {
-                    SaveSettingsFromUI(hWnd);
-                    // /y suppresses overwrite confirmation since the file picker already handles it.
-                    std::string args = std::format("export \"HKCU\\{}\" \"{}\" /y", APP_REG_ROOT, szFile);
-                    if (RunRegExe(args)) {
-                        MessageBoxA(hWnd, "Settings backed up successfully.", "Backup", MB_OK | MB_ICONINFORMATION);
+                    std::string filePath(szFile);
+                    if (filePath.find('"') != std::string::npos) {
+                        MessageBoxA(hWnd, "Invalid file path.", "Error", MB_OK | MB_ICONERROR);
                     } else {
-                        MessageBoxA(hWnd, "Failed to create backup.", "Error", MB_OK | MB_ICONERROR);
+                        SaveSettingsFromUI(hWnd);
+                        std::string args = std::format("export \"HKCU\\{}\" \"{}\" /y", APP_REG_ROOT, filePath);
+                        if (RunRegExe(args)) {
+                            MessageBoxA(hWnd, "Settings backed up successfully.", "Backup", MB_OK | MB_ICONINFORMATION);
+                        } else {
+                            MessageBoxA(hWnd, "Failed to create backup.", "Error", MB_OK | MB_ICONERROR);
+                        }
                     }
                 }
             }
@@ -511,14 +542,19 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                 ofn.lpstrFile = szFile;
                 ofn.nMaxFile = sizeof(szFile);
                 ofn.lpstrFilter = "Registry Files (*.reg)\0*.reg\0All Files (*.*)\0*.*\0";
-                ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+                ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
 
                 if (GetOpenFileNameA(&ofn)) {
-                    std::string args = std::format("import \"{}\"", szFile);
-                    if (RunRegExe(args)) {
-                        MessageBoxA(hWnd, "Settings restored successfully. Please restart the application to apply all changes.", "Restore", MB_OK | MB_ICONINFORMATION);
+                    std::string filePath(szFile);
+                    if (filePath.find('"') != std::string::npos) {
+                        MessageBoxA(hWnd, "Invalid file path.", "Error", MB_OK | MB_ICONERROR);
                     } else {
-                        MessageBoxA(hWnd, "Failed to restore backup.", "Error", MB_OK | MB_ICONERROR);
+                        std::string args = std::format("import \"{}\"", filePath);
+                        if (RunRegExe(args)) {
+                            MessageBoxA(hWnd, "Settings restored successfully. Please restart the application to apply all changes.", "Restore", MB_OK | MB_ICONINFORMATION);
+                        } else {
+                            MessageBoxA(hWnd, "Failed to restore backup.", "Error", MB_OK | MB_ICONERROR);
+                        }
                     }
                 }
             }

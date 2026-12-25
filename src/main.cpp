@@ -1,3 +1,4 @@
+#include <initguid.h>
 #include "api/gateway.h"
 #include "api/registry.h"
 #include "api/speech.h"

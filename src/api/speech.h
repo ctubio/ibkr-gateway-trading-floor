@@ -80,7 +80,8 @@ static ISpObjectToken* TTS_FindVoiceInCategory(const WCHAR* categoryId, const st
     ISpObjectToken* pToken  = nullptr;
     ISpObjectToken* pFound  = nullptr;
 
-    while (!pFound && SUCCEEDED(pEnum->Next(1, &pToken, NULL)) && pToken) {
+    ULONG fetched = 0;
+    while (!pFound && pEnum->Next(1, &pToken, &fetched) == S_OK && fetched == 1 && pToken) {
         TtsTokenInfo info = TTS_ReadTokenInfo(pToken);
 
         bool match = false;

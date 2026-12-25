@@ -190,6 +190,7 @@ struct DiamondsState {
     std::vector<std::pair<RECT, int>> titleHitRects;
     CaptionCache caption;
     std::string imbalanceTitleSig;
+    int lastViewedConId = 0;
 };
 
 static DiamondsState diamondsState;
@@ -208,8 +209,8 @@ static std::vector<DiamondsTitleImbalance> Diamonds_CollectTitleImbalances() {
         auto it = diamondsState.dataCache.find(conId);
         if (it == diamondsState.dataCache.end()) continue;
         const DiamondRowCache& row = it->second;
-        const double mag = std::fabs(row.imbalance);
-        if (mag <= 0.0 || mag < (double)minImbalanceGateway) continue;
+        const double mag = std::isfinite(row.imbalance) ? std::fabs(row.imbalance) : 0.0;
+        if (mag <= 0.0 || mag < (double)minImbalanceGateway || mag > static_cast<double>(LLONG_MAX / 2)) continue;
         found.push_back({ mag, {
             row.symbol + " " + formatVolume(std::llabs(std::llround(row.imbalance))),
             row.imbalance > 0.0 ? COINS_CLR_GREEN : COINS_CLR_RED,
@@ -236,7 +237,7 @@ static void Diamonds_PaintCaption(HWND hWnd, HDC hdcWin) {
     RECT btn = {};
     DwmGetWindowAttribute(hWnd, DWMWA_CAPTION_BUTTON_BOUNDS, &btn, sizeof(btn));
     const int maxX = (btn.left > 0 ? btn.left : w - 140) - 8;
-    const int iconW = GetSystemMetrics(SM_CXSMICON);
+    const int iconW = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hWnd));
     const int iconX = 8;
     int x = iconX + iconW + 8;
 
@@ -257,7 +258,8 @@ static void Diamonds_PaintCaption(HWND hWnd, HDC hdcWin) {
     if (theme) {
         const COLORREF themeText = ThemeText();
         auto drawSeg = [&](const std::string& s, COLORREF clr, int conId) -> bool {
-            std::wstring ws = StringToWide(s);
+            std::wstring ws;
+            try { ws = StringToWide(s); } catch (...) { return true; }
             SIZE sz;
             GetTextExtentPoint32W(mem, ws.c_str(), static_cast<int>(ws.size()), &sz);
             if (x + sz.cx > maxX) return false;
@@ -491,9 +493,11 @@ static void Diamonds_SetRowHeight(HWND hList, int rowHeight) {
     diamondsState.rowHeightImageList = ImageList_Create(1, rowHeight, ILC_COLOR32 | ILC_MASK, 1, 1);
     if (!diamondsState.rowHeightImageList) return;
 
-    // Add one fully-transparent 1x1 bitmap so the image list is non-empty.
-    unique_hbitmap hbmImage(CreateBitmap(1, rowHeight, 1, 1, NULL));
-    unique_hbitmap hbmMask(CreateBitmap(1, rowHeight, 1, 1, NULL));
+    // Add one fully-transparent zero-initialized 1xrowHeight bitmap so the image list is non-empty.
+    const size_t maskBytes = static_cast<size_t>(rowHeight) * 2;
+    std::vector<BYTE> zeroBits(maskBytes, 0);
+    unique_hbitmap hbmImage(CreateBitmap(1, rowHeight, 1, 1, zeroBits.data()));
+    unique_hbitmap hbmMask(CreateBitmap(1, rowHeight, 1, 1, zeroBits.data()));
     if (hbmImage && hbmMask)
         ImageList_Add(diamondsState.rowHeightImageList, hbmImage.get(), hbmMask.get());
 
@@ -612,20 +616,26 @@ static void Diamonds_CleanupStaleDividends(const std::unordered_set<int>& liveCo
         return; // no Dividends subkey yet, nothing to clean
 
     std::vector<std::string> toDelete;
-    char valueName[128];
+    DWORD maxNameLen = 256;
+    if (RegQueryInfoKeyA(hKey, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &maxNameLen, NULL, NULL, NULL) == ERROR_SUCCESS)
+        maxNameLen += 1;
+    if (maxNameLen < 256) maxNameLen = 256;
+    std::vector<char> valueName(maxNameLen);
     DWORD index = 0;
     while (true) {
-        DWORD nameSize = sizeof(valueName);
-        if (RegEnumValueA(hKey, index++, valueName, &nameSize, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
-            break;
+        DWORD nameSize = static_cast<DWORD>(valueName.size());
+        LSTATUS st = RegEnumValueA(hKey, index++, valueName.data(), &nameSize, NULL, NULL, NULL, NULL);
+        if (st == ERROR_MORE_DATA) continue;
+        if (st != ERROR_SUCCESS) break;
 
-        std::string name(valueName);
+        std::string name(valueName.data(), nameSize);
         size_t underscore = name.rfind('_');
-        if (underscore == std::string::npos || underscore == name.size() - 1) continue; // not SYMBOL_CONID shaped, leave alone
+        if (underscore == std::string::npos || underscore == name.size() - 1) continue;
 
         int conId = 0;
-        try { conId = std::stoi(name.substr(underscore + 1)); }
-        catch (...) { continue; } // trailing part isn't a conId, leave it alone
+        std::string idStr = name.substr(underscore + 1);
+        auto [ptr, ec] = std::from_chars(idStr.data(), idStr.data() + idStr.size(), conId);
+        if (ec != std::errc{} || ptr != idStr.data() + idStr.size()) continue;
 
         if (!liveConIds.count(conId))
             toDelete.push_back(name);
@@ -732,11 +742,17 @@ static void DrawTwoLineCell(HDC hdc, const RECT& cellRect,
 static LRESULT TwoLine(NMLVCUSTOMDRAW* cd, const char* top, COLORREF topClr,
                        const char* bottom, COLORREF botClr) {
     const int rowIndex = static_cast<int>(cd->nmcd.dwItemSpec);
-    RECT cellRect;
-    ListView_GetSubItemRect(cd->nmcd.hdr.hwndFrom, rowIndex, cd->iSubItem, LVIR_BOUNDS, &cellRect);
+    RECT cellRect = {};
+    if (!ListView_GetSubItemRect(cd->nmcd.hdr.hwndFrom, rowIndex, cd->iSubItem, LVIR_BOUNDS, &cellRect))
+        return CDRF_DODEFAULT;
     DrawTwoLineCell(cd->nmcd.hdc, cellRect, top, topClr, bottom, botClr, RowBrush(rowIndex));
     return CDRF_SKIPDEFAULT;
 }
+
+// Sentinel string displayed whenever a value cannot be computed (e.g. market closed, last == 0).
+static const char* DIAMONDS_NO_DATA = "";
+
+static const double BOTTOM_SORT_VALUE = -999999.0;
 
 // ── Virtual Sort ──────────────────────────────────────────────────────────────
 
@@ -771,6 +787,8 @@ static void Diamonds_ApplySort(HWND hList) {
         } else {
             double v1 = a.sortValues[diamondsState.sortCol];
             double v2 = b.sortValues[diamondsState.sortCol];
+            if (!std::isfinite(v1)) v1 = BOTTOM_SORT_VALUE;
+            if (!std::isfinite(v2)) v2 = BOTTOM_SORT_VALUE;
             if (diamondsState.sortCol == DCOL_IMBALANCE) {
                 v1 = std::fabs(v1);
                 v2 = std::fabs(v2);
@@ -792,11 +810,6 @@ static void Diamonds_ApplySort(HWND hList) {
     diamondsState.dirty = true;
 }
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-// Sentinel string displayed whenever a value cannot be computed (e.g. market closed, last == 0).
-static const char* DIAMONDS_NO_DATA = "";
-
-static const double BOTTOM_SORT_VALUE = -999999.0;
 
 static void Diamonds_ApplyPnLInfo(DiamondRowCache& row, int conId, const TradingAPI::PositionInfo& pos) {
     const auto& pnlSingle = pos.pnlSingle;
@@ -912,10 +925,10 @@ static void Diamonds_UpdateMarketCols(int conId, const TradingAPI::L1Book& t) {
     row.sortValues[DCOL_BIDASK] = (t.ask + t.bid) / 2;
     row.textCols[DCOL_BIDASK]   = row.askStr + "\n" + row.bidStr;
 
-    row.imbalance = t.auctionImbalance;
-    row.sortValues[DCOL_IMBALANCE] = t.auctionImbalance;
-    if (t.auctionImbalance != 0.0) {
-        row.textCols[DCOL_IMBALANCE] = formatVolume(std::llabs(static_cast<long long>(std::llround(t.auctionImbalance))));
+    row.imbalance = std::isfinite(t.auctionImbalance) ? t.auctionImbalance : 0.0;
+    row.sortValues[DCOL_IMBALANCE] = row.imbalance;
+    if (row.imbalance != 0.0 && std::fabs(row.imbalance) <= static_cast<double>(LLONG_MAX / 2)) {
+        row.textCols[DCOL_IMBALANCE] = formatVolume(std::llabs(static_cast<long long>(std::llround(row.imbalance))));
     } else {
         row.textCols[DCOL_IMBALANCE] = DIAMONDS_NO_DATA;
     }
@@ -969,10 +982,12 @@ static void Diamonds_UpdateMarketCols(int conId, const TradingAPI::L1Book& t) {
         setCol(DCOL_MKTVAL, mktVal, 0, true);
     }
 
-    if (t.rtVolRatio5min > 0.0 || t.rtVolSum5min > 0.0) {
-        row.volRatio = t.rtVolRatio5min;
+    if (std::isfinite(t.rtVolSum5min) && (t.rtVolRatio5min > 0.0 || t.rtVolSum5min > 0.0)) {
+        row.volRatio = std::isfinite(t.rtVolRatio5min) ? t.rtVolRatio5min : 0.0;
         row.sortValues[DCOL_VOLRATE] = t.rtVolSum5min;
-        row.textCols[DCOL_VOLRATE]   = formatVolume((long long)t.rtVolSum5min);
+        row.textCols[DCOL_VOLRATE]   = formatVolume(
+            t.rtVolSum5min >= 0.0 && t.rtVolSum5min < static_cast<double>(LLONG_MAX / 2)
+                ? static_cast<long long>(t.rtVolSum5min) : 0LL);
     } else {
         row.volRatio = 0.0;
         setNA(DCOL_VOLRATE, "0");
@@ -1626,7 +1641,8 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         // ── VIRTUAL LIST TEXT REQUEST ──────────────────────────────────────────────
         if (hdr->code == LVN_GETDISPINFO) {
             NMLVDISPINFO* pdi = (NMLVDISPINFO*)lParam;
-            if (pdi->item.iItem < 0 || pdi->item.iItem >= (int)diamondsState.displayOrder.size()) return 0;
+            if (pdi->item.iItem < 0 || pdi->item.iItem >= (int)diamondsState.displayOrder.size() ||
+                pdi->item.iSubItem < 0 || pdi->item.iSubItem >= DCOL_COUNT) return 0;
             
             int conId = diamondsState.displayOrder[pdi->item.iItem];
             auto cacheIt = diamondsState.dataCache.find(conId);
@@ -1765,10 +1781,14 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                             diamondsState.symbolColors[conId] = pickedIdx;
                         }
                         Diamonds_SaveSymbolColors();
-                        // Invalidate just this row so the color appears immediately.
+                        // Re-resolve row index after modal TrackPopupMenu in case a sort/repopulate ran.
                         HWND hList = GetDlgItem(hWnd, ID_DIAMONDS_RESULTS_LIST);
-                        ListView_RedrawItems(hList, row, row);
-                        UpdateWindow(hList);
+                        auto fit = std::find(diamondsState.displayOrder.begin(), diamondsState.displayOrder.end(), conId);
+                        if (fit != diamondsState.displayOrder.end()) {
+                            int freshRow = static_cast<int>(std::distance(diamondsState.displayOrder.begin(), fit));
+                            ListView_RedrawItems(hList, freshRow, freshRow);
+                            UpdateWindow(hList);
+                        }
                         Diamonds_CleanupStaleRegistry();
                     } else if (cmd == 300 && conId > 0) {
                         // Quick BUY: 1 share @ last price.
@@ -1960,7 +1980,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                     if (!diamondsState.paintGraphics) return CDRF_DODEFAULT;
 
                     int rowIndex = (int)cd->nmcd.dwItemSpec;
-                    if (rowIndex < 0 || rowIndex >= diamondsState.displayOrder.size()) return CDRF_DODEFAULT;
+                    if (rowIndex < 0 || static_cast<size_t>(rowIndex) >= diamondsState.displayOrder.size()) return CDRF_DODEFAULT;
 
                     int conId = diamondsState.displayOrder[rowIndex];
                     auto sit  = diamondsState.sparklines.find(conId);
@@ -1986,14 +2006,10 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
 
     case WM_TIMER: {
         if (wParam == TIMER_DIAMONDS_VIEW) {
-            // Persist the last viewed ID across timer ticks
-            static int lastViewedConId = 0;
-            
             if (!diamondsState.displayOrder.empty()) {
                 size_t nextIdx = 0;
                 if (diamondsState.viewSelectionEnabled == ID_VIEW_SELECTIONS_ANY_BTN) {
-                    // Locate the last viewed item's current position to handle sorting/sizing changes gracefully
-                    auto it = std::find(diamondsState.displayOrder.begin(), diamondsState.displayOrder.end(), lastViewedConId);
+                    auto it = std::find(diamondsState.displayOrder.begin(), diamondsState.displayOrder.end(), diamondsState.lastViewedConId);
                     if (it != diamondsState.displayOrder.end()) {
                         nextIdx = (std::distance(diamondsState.displayOrder.begin(), it) + 1) % diamondsState.displayOrder.size();
                     }
@@ -2001,8 +2017,8 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
 
                 int conId = diamondsState.displayOrder[nextIdx];
 
-                if (lastViewedConId != conId) {
-                    lastViewedConId = conId;
+                if (diamondsState.lastViewedConId != conId) {
+                    diamondsState.lastViewedConId = conId;
                     api().updateDisplayGroup(conId);
                 }
             }
@@ -2040,6 +2056,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         diamondsState.imbalancesVisible = false;
         diamondsState.viewSelectionEnabled = 0;
         diamondsState.imbalanceTitleSig.clear();
+        diamondsState.lastViewedConId = 0;
         diamondsState.paintRowCache = nullptr;
         diamondsState.displayOrder.clear();
         diamondsState.displayConIds.clear();

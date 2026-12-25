@@ -50,6 +50,7 @@ static unique_hpen hBorderPen;
 
 static HWND hDebugEdit = NULL;
 
+static std::mutex alertsRegistryMutex; // synchronizes HTTP POST /alerts and UI alert edits
 static std::mutex debugBufferMutex;                 // guards debugBuffer below
 static std::deque<std::string> debugBuffer;          // stores messages when window is closed
 void FlushDebugBuffer();
@@ -57,9 +58,12 @@ void FlushDebugBuffer();
 void LogDebug(const std::string& msg) {
     time_t now = time(0);
     char tstr[26] = {};
-    ctime_s(tstr, sizeof(tstr), &now);
-    std::string timestamp = tstr;
-    if (!timestamp.empty()) timestamp.pop_back();
+    std::string timestamp;
+    if (ctime_s(tstr, sizeof(tstr), &now) == 0) {
+        timestamp = tstr;
+        while (!timestamp.empty() && (timestamp.back() == '\n' || timestamp.back() == '\r'))
+            timestamp.pop_back();
+    }
 
     std::string fullMsg = "[" + timestamp + "] " + msg + "\r\n";
 
@@ -71,7 +75,8 @@ void LogDebug(const std::string& msg) {
         }
     }
 
-    UiDispatcher::instance().post([] { FlushDebugBuffer(); });
+    if (hDebugEdit)
+        UiDispatcher::instance().post([] { FlushDebugBuffer(); });
 }
 
 // Generic registry helpers to reduce duplication
@@ -102,12 +107,12 @@ std::string RegGetString(const char* subPath, const char* valueName, const std::
             buf.assign((size_t)size + 1, '\0');
             DWORD readSize = size;
             status = RegQueryValueExA(hKey, valueName, NULL, &type, (LPBYTE)buf.data(), &readSize);
-            if (status == ERROR_MORE_DATA) size = readSize; // value grew, retry with new size
-            else if (status == ERROR_SUCCESS) buf[readSize] = '\0'; // safe: buf is size+1 long
+            if (status == ERROR_MORE_DATA) size = readSize;
+            else if (status == ERROR_SUCCESS) buf[readSize] = '\0';
         }
 
-        if (status == ERROR_SUCCESS)
-            result.assign(buf.data()); // stops at the first NUL
+        if (status == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ))
+            result.assign(buf.data());
     }
 
     RegCloseKey(hKey);
@@ -128,8 +133,13 @@ DWORD RegGetDword(const char* subPath, const char* valueName, DWORD defaultValue
     std::string fullPath = std::format("{}\\{}", APP_REG_ROOT, subPath);
     DWORD value = defaultValue;
     if (RegOpenKeyExA(HKEY_CURRENT_USER, fullPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        DWORD type = 0;
         DWORD size = sizeof(DWORD);
-        RegQueryValueExA(hKey, valueName, NULL, NULL, (LPBYTE)&value, &size);
+        DWORD readVal = 0;
+        if (RegQueryValueExA(hKey, valueName, NULL, &type, (LPBYTE)&readVal, &size) == ERROR_SUCCESS &&
+            type == REG_DWORD && size == sizeof(DWORD)) {
+            value = readVal;
+        }
         RegCloseKey(hKey);
     }
     return value;
@@ -181,10 +191,14 @@ bool Settings_Dividends_Load(const std::string& symbol, int conId, double& annua
     if (pos3 == std::string::npos) return false;
 
     try {
-        annualDividends      = std::stod(packed.substr(0, pos1));
-        dividendAmount       = std::stod(packed.substr(pos1 + 1, pos2 - pos1 - 1));
-        dividendDateSortable = std::stod(packed.substr(pos2 + 1, pos3 - pos2 - 1));
-        dividendDate          = packed.substr(pos3 + 1);
+        double a = std::stod(packed.substr(0, pos1));
+        double b = std::stod(packed.substr(pos1 + 1, pos2 - pos1 - 1));
+        double c = std::stod(packed.substr(pos2 + 1, pos3 - pos2 - 1));
+        if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c)) return false;
+        annualDividends      = a;
+        dividendAmount       = b;
+        dividendDateSortable = c;
+        dividendDate         = packed.substr(pos3 + 1);
     } catch (...) { return false; }
     return true;
 }
@@ -203,9 +217,9 @@ struct AlertEntry {
     std::string downComment;
 };
 
-void Settings_Alerts_Save(const std::string& symbol, int conId,
-                          const std::string& upStr, const std::string& downStr,
-                          const std::string& upComment, const std::string& downComment) {
+static void Settings_Alerts_SaveLocked(const std::string& symbol, int conId,
+                                       const std::string& upStr, const std::string& downStr,
+                                       const std::string& upComment, const std::string& downComment) {
     if (symbol.empty() || conId <= 0) return;
     std::string upKey   = std::format("{}_{}_UP",   symbol, conId);
     std::string downKey = std::format("{}_{}_DOWN", symbol, conId);
@@ -219,6 +233,30 @@ void Settings_Alerts_Save(const std::string& symbol, int conId,
     else                                    RegSetString("Alerts", upCommentKey.c_str(), upComment);
     if (downStr.empty() || downComment.empty()) RegDelete("Alerts", downCommentKey.c_str());
     else                                        RegSetString("Alerts", downCommentKey.c_str(), downComment);
+}
+
+void Settings_Alerts_Save(const std::string& symbol, int conId,
+                          const std::string& upStr, const std::string& downStr,
+                          const std::string& upComment, const std::string& downComment) {
+    std::lock_guard<std::mutex> lock(alertsRegistryMutex);
+    Settings_Alerts_SaveLocked(symbol, conId, upStr, downStr, upComment, downComment);
+}
+
+static bool Settings_Alerts_LoadLocked(const std::string& symbol, int conId,
+                                       std::string& outUp, std::string& outDown,
+                                       std::string& outUpComment, std::string& outDownComment) {
+    if (symbol.empty() || conId <= 0) {
+        outUp.clear();
+        outDown.clear();
+        outUpComment.clear();
+        outDownComment.clear();
+        return false;
+    }
+    outUp   = RegGetString("Alerts", std::format("{}_{}_UP",   symbol, conId).c_str(), "");
+    outDown = RegGetString("Alerts", std::format("{}_{}_DOWN", symbol, conId).c_str(), "");
+    outUpComment   = outUp.empty()   ? "" : RegGetString("Alerts", std::format("{}_{}_UP_COMMENT", symbol, conId).c_str(), "");
+    outDownComment = outDown.empty() ? "" : RegGetString("Alerts", std::format("{}_{}_DOWN_COMMENT", symbol, conId).c_str(), "");
+    return !outUp.empty() || !outDown.empty();
 }
 
 // Loads the raw Alert Up / Alert Down strings for one symbol and conId. Returns true if
@@ -235,23 +273,14 @@ bool Settings_Alerts_Load(const std::string& symbol, int conId, std::string& out
 bool Settings_Alerts_Load(const std::string& symbol, int conId,
                           std::string& outUp, std::string& outDown,
                           std::string& outUpComment, std::string& outDownComment) {
-    if (symbol.empty() || conId <= 0) {
-        outUp.clear();
-        outDown.clear();
-        outUpComment.clear();
-        outDownComment.clear();
-        return false;
-    }
-    outUp   = RegGetString("Alerts", std::format("{}_{}_UP",   symbol, conId).c_str(), "");
-    outDown = RegGetString("Alerts", std::format("{}_{}_DOWN", symbol, conId).c_str(), "");
-    outUpComment   = outUp.empty()   ? "" : RegGetString("Alerts", std::format("{}_{}_UP_COMMENT", symbol, conId).c_str(), "");
-    outDownComment = outDown.empty() ? "" : RegGetString("Alerts", std::format("{}_{}_DOWN_COMMENT", symbol, conId).c_str(), "");
-    return !outUp.empty() || !outDown.empty();
+    std::lock_guard<std::mutex> lock(alertsRegistryMutex);
+    return Settings_Alerts_LoadLocked(symbol, conId, outUp, outDown, outUpComment, outDownComment);
 }
 
 // Enumerates every symbol/conId with at least one alert currently set, returning
 // a list of AlertEntry records.
 std::vector<AlertEntry> Settings_Alerts_LoadAll() {
+    std::lock_guard<std::mutex> lock(alertsRegistryMutex);
     std::vector<AlertEntry> result;
     std::map<int, AlertEntry> entriesByConId;
 
@@ -260,14 +289,20 @@ std::vector<AlertEntry> Settings_Alerts_LoadAll() {
     if (RegOpenKeyExA(HKEY_CURRENT_USER, fullPath.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS)
         return result;
 
-    char valueName[256];
+    DWORD maxNameLen = 256;
+    if (RegQueryInfoKeyA(hKey, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &maxNameLen, NULL, NULL, NULL) == ERROR_SUCCESS)
+        maxNameLen += 1;
+    if (maxNameLen < 256) maxNameLen = 256;
+
+    std::vector<char> valueName(maxNameLen);
     DWORD index = 0;
     while (true) {
-        DWORD nameSize = sizeof(valueName);
-        if (RegEnumValueA(hKey, index++, valueName, &nameSize, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
-            break;
+        DWORD nameSize = static_cast<DWORD>(valueName.size());
+        LSTATUS enumStatus = RegEnumValueA(hKey, index++, valueName.data(), &nameSize, NULL, NULL, NULL, NULL);
+        if (enumStatus == ERROR_MORE_DATA) continue;
+        if (enumStatus != ERROR_SUCCESS) break;
 
-        std::string name(valueName);
+        std::string name(valueName.data(), nameSize);
         bool isUpComment = name.size() > 11 && name.compare(name.size() - 11, 11, "_UP_COMMENT") == 0;
         bool isDownComment = name.size() > 13 && name.compare(name.size() - 13, 13, "_DOWN_COMMENT") == 0;
         bool isUp = name.size() > 3 && name.compare(name.size() - 3, 3, "_UP") == 0;
@@ -286,12 +321,9 @@ std::vector<AlertEntry> Settings_Alerts_LoadAll() {
         std::string symbol   = stem.substr(0, lastUnderscore);
         std::string conIdStr = stem.substr(lastUnderscore + 1);
         int conId = 0;
-        try {
-            conId = std::stoi(conIdStr);
-        } catch (...) {
+        auto [ptr, ec] = std::from_chars(conIdStr.data(), conIdStr.data() + conIdStr.size(), conId);
+        if (ec != std::errc{} || ptr != conIdStr.data() + conIdStr.size() || conId <= 0 || symbol.empty())
             continue;
-        }
-        if (conId <= 0 || symbol.empty()) continue;
 
         std::string value = RegGetString("Alerts", name.c_str(), "");
         if (value.empty()) continue;
@@ -308,6 +340,8 @@ std::vector<AlertEntry> Settings_Alerts_LoadAll() {
 
     for (auto& [cid, entry] : entriesByConId) {
         if (!entry.upStr.empty() || !entry.downStr.empty()) {
+            if (entry.upStr.empty()) entry.upComment.clear();
+            if (entry.downStr.empty()) entry.downComment.clear();
             result.push_back(entry);
         }
     }
@@ -325,7 +359,11 @@ void Settings_SaveMarket(const std::vector<std::string>& sessions) {
 
 // ─── Decimal helpers (stored as DWORD scaled by 10000, i.e. 4 decimal places) ────
 void Settings_SaveFloat(const char* key, double value) {
-    DWORD scaled = (DWORD)std::lround(value * 10000.0);
+    if (!std::isfinite(value)) return;
+    double scaledD = std::round(value * 10000.0);
+    if (scaledD < 0.0) scaledD = 0.0;
+    if (scaledD >= static_cast<double>(0xFFFFFFFEu)) scaledD = static_cast<double>(0xFFFFFFFEu);
+    DWORD scaled = static_cast<DWORD>(scaledD);
     RegSetDword(SETTINGS_CLASS_NAME, key, scaled);
 }
 
@@ -351,16 +389,20 @@ void SaveWinPositionRaw(const std::string& winKey, int x, int y, int w, int h) {
 }
 
 std::string SaveWinPosition(HWND hWnd) {
-    WINDOWPLACEMENT wp;
+    char className[256] = {};
+    if (GetClassNameA(hWnd, className, sizeof(className)) == 0)
+        return {};
+
+    WINDOWPLACEMENT wp{};
     wp.length = sizeof(WINDOWPLACEMENT);
-    GetWindowPlacement(hWnd, &wp);
+    if (!GetWindowPlacement(hWnd, &wp))
+        return std::string(className);
 
     std::string winKey;
-    char className[256] = {};
-    GetClassNameA(hWnd, className, sizeof(className));
-    
     if (strcmp(className, MARKET_CLASS_NAME) == 0) {
         TradingAPI::MarketInitData* data = (TradingAPI::MarketInitData*)GetWindowLongPtr(hWnd, GWLP_USERDATA);
+        if (!data || data->winKey.empty())
+            return std::string(className);
         winKey = data->winKey;
     } else {
         winKey = className;
@@ -379,23 +421,32 @@ bool LoadWinPosition(const char* subKeyName, int &x, int &y, int &w, int &h) {
     std::string fullPath = std::format("{}\\{}", APP_REG_ROOT, subKeyName);
 
     if (RegOpenKeyEx(HKEY_CURRENT_USER, fullPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-        int readX = 0, readY = 0, readW = 0, readH = 0;
-        DWORD dwSize = sizeof(DWORD);
-        if (RegQueryValueEx(hKey, "Window_X", NULL, NULL, (LPBYTE)&readX, &dwSize) != ERROR_SUCCESS) { RegCloseKey(hKey); return false; }
+        DWORD dX = 0, dY = 0, dW = 0, dH = 0;
+        DWORD type = 0, dwSize = sizeof(DWORD);
+        if (RegQueryValueEx(hKey, "Window_X", NULL, &type, (LPBYTE)&dX, &dwSize) != ERROR_SUCCESS || type != REG_DWORD || dwSize != sizeof(DWORD)) { RegCloseKey(hKey); return false; }
         dwSize = sizeof(DWORD);
-        if (RegQueryValueEx(hKey, "Window_Y", NULL, NULL, (LPBYTE)&readY, &dwSize) != ERROR_SUCCESS) { RegCloseKey(hKey); return false; }
+        if (RegQueryValueEx(hKey, "Window_Y", NULL, &type, (LPBYTE)&dY, &dwSize) != ERROR_SUCCESS || type != REG_DWORD || dwSize != sizeof(DWORD)) { RegCloseKey(hKey); return false; }
         dwSize = sizeof(DWORD);
-        if (RegQueryValueEx(hKey, "Window_W", NULL, NULL, (LPBYTE)&readW, &dwSize) != ERROR_SUCCESS) { RegCloseKey(hKey); return false; }
+        if (RegQueryValueEx(hKey, "Window_W", NULL, &type, (LPBYTE)&dW, &dwSize) != ERROR_SUCCESS || type != REG_DWORD || dwSize != sizeof(DWORD)) { RegCloseKey(hKey); return false; }
         dwSize = sizeof(DWORD);
-        if (RegQueryValueEx(hKey, "Window_H", NULL, NULL, (LPBYTE)&readH, &dwSize) != ERROR_SUCCESS) { RegCloseKey(hKey); return false; }
+        if (RegQueryValueEx(hKey, "Window_H", NULL, &type, (LPBYTE)&dH, &dwSize) != ERROR_SUCCESS || type != REG_DWORD || dwSize != sizeof(DWORD)) { RegCloseKey(hKey); return false; }
         RegCloseKey(hKey);
 
-        if (readW <= 0 || readH <= 0) return false;
+        long long readX = static_cast<int>(dX);
+        long long readY = static_cast<int>(dY);
+        long long readW = static_cast<int>(dW);
+        long long readH = static_cast<int>(dH);
+        if (readW <= 0 || readH <= 0 || readW > 100000 || readH > 100000) return false;
 
-        RECT rc = { readX, readY, readX + readW, readY + readH };
+        RECT rc = {
+            static_cast<LONG>(std::clamp<long long>(readX, -100000, 100000)),
+            static_cast<LONG>(std::clamp<long long>(readY, -100000, 100000)),
+            static_cast<LONG>(std::clamp<long long>(readX + readW, -100000, 100000)),
+            static_cast<LONG>(std::clamp<long long>(readY + readH, -100000, 100000))
+        };
         HMONITOR hMon = MonitorFromRect(&rc, MONITOR_DEFAULTTONULL);
         if (!hMon) {
-            hMon = MonitorFromPoint(POINT{ readX, readY }, MONITOR_DEFAULTTONEAREST);
+            hMon = MonitorFromPoint(POINT{ rc.left, rc.top }, MONITOR_DEFAULTTONEAREST);
         }
 
         if (hMon) {
@@ -411,10 +462,10 @@ bool LoadWinPosition(const char* subKeyName, int &x, int &y, int &w, int &h) {
             }
         }
 
-        x = readX;
-        y = readY;
-        w = readW;
-        h = readH;
+        x = static_cast<int>(readX);
+        y = static_cast<int>(readY);
+        w = static_cast<int>(readW);
+        h = static_cast<int>(readH);
         return true;
     }
     return false;
@@ -431,8 +482,8 @@ BOOL CALLBACK FindEnumWindowsProc(HWND hwnd, LPARAM lParam) {
 
     if (hwnd == ctx->targetHwnd) return TRUE;
 
-    char className[256];
-    GetClassNameA(hwnd, className, sizeof(className));
+    char className[256] = {};
+    if (GetClassNameA(hwnd, className, sizeof(className)) == 0) return TRUE;
 
     if (strcmp(className, ctx->targetClassName) == 0 && IsWindowVisible(hwnd)) {
         ctx->foundOther = true;
@@ -551,13 +602,14 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
                     // strip here, last, so nothing overrides it again.
                     int colCount = Header_GetItemCount(hdr->hwndFrom);
                     if (colCount > 0) {
-                        RECT rcLast;
-                        Header_GetItemRect(hdr->hwndFrom, colCount - 1, &rcLast);
-                        RECT rcClient;
-                        GetClientRect(hdr->hwndFrom, &rcClient);
-                        RECT rcTail = { rcLast.right, rcClient.top, rcClient.right, rcClient.bottom };
-                        if (rcTail.right > rcTail.left)
-                            FillRect(cd->hdc, &rcTail, hDarkBrush2);
+                        RECT rcLast = {};
+                        RECT rcClient = {};
+                        if (Header_GetItemRect(hdr->hwndFrom, colCount - 1, &rcLast) &&
+                            GetClientRect(hdr->hwndFrom, &rcClient)) {
+                            RECT rcTail = { rcLast.right, rcClient.top, rcClient.right, rcClient.bottom };
+                            if (rcTail.right > rcTail.left)
+                                FillRect(cd->hdc, &rcTail, hDarkBrush2);
+                        }
                     }
                     return CDRF_DODEFAULT;
                 }
@@ -573,28 +625,24 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 
         HDC hdc = GetWindowDC(hWnd);
         if (hdc) {
-            RECT rcWin;
-            GetWindowRect(hWnd, &rcWin);
-
-            // Border thickness = distance from the window's top-left to the client origin.
-            // Scrollbars only live on the right/bottom, so left/top offsets are pure border.
+            RECT rcWin = {};
             POINT ptClient = { 0, 0 };
-            ClientToScreen(hWnd, &ptClient);
-            int bx = ptClient.x - rcWin.left;
-            int by = ptClient.y - rcWin.top;
+            if (GetWindowRect(hWnd, &rcWin) && ClientToScreen(hWnd, &ptClient)) {
+                int bx = ptClient.x - rcWin.left;
+                int by = ptClient.y - rcWin.top;
+                int w = rcWin.right - rcWin.left;
+                int h = rcWin.bottom - rcWin.top;
 
-            int w = rcWin.right - rcWin.left;
-            int h = rcWin.bottom - rcWin.top;
-
-            if (bx > 0 || by > 0) {
-                RECT top    = { 0,      0,      w,      by     };
-                RECT bottom = { 0,      h - by, w,      h      };
-                RECT left   = { 0,      by,     bx,     h - by };
-                RECT right  = { w - bx, by,     w,      h - by };
-                FillRect(hdc, &top,    hBorderBrush); // hDarkBrush2
-                FillRect(hdc, &bottom, hBorderBrush);
-                FillRect(hdc, &left,   hBorderBrush);
-                FillRect(hdc, &right,  hBorderBrush);
+                if (bx > 0 || by > 0) {
+                    RECT top    = { 0,      0,      w,      by     };
+                    RECT bottom = { 0,      h - by, w,      h      };
+                    RECT left   = { 0,      by,     bx,     h - by };
+                    RECT right  = { w - bx, by,     w,      h - by };
+                    FillRect(hdc, &top,    hBorderBrush);
+                    FillRect(hdc, &bottom, hBorderBrush);
+                    FillRect(hdc, &left,   hBorderBrush);
+                    FillRect(hdc, &right,  hBorderBrush);
+                }
             }
             ReleaseDC(hWnd, hdc);
         }
@@ -780,23 +828,44 @@ void SetMarketAlwaysOnTop(HWND hWnd, bool onTop) {
     SetWindowPos(hWnd, onTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
 }
 
+static std::vector<std::string> RegReadMultiSz(HKEY hKey, const char* valueName) {
+    std::vector<std::string> out;
+    DWORD type = 0;
+    DWORD size = 0;
+    if (RegQueryValueExA(hKey, valueName, NULL, &type, NULL, &size) != ERROR_SUCCESS ||
+        type != REG_MULTI_SZ || size == 0)
+        return out;
+
+    std::vector<char> buf(static_cast<size_t>(size) + 2, '\0');
+    DWORD readSize = size;
+    if (RegQueryValueExA(hKey, valueName, NULL, &type, reinterpret_cast<LPBYTE>(buf.data()), &readSize) != ERROR_SUCCESS ||
+        type != REG_MULTI_SZ)
+        return out;
+
+    const char* p = buf.data();
+    const char* end = buf.data() + readSize;
+    while (p < end && *p != '\0') {
+        size_t len = strnlen(p, static_cast<size_t>(end - p));
+        out.emplace_back(p, len);
+        p += len + 1;
+    }
+    return out;
+}
+
+static void SetWindowAlwaysOnTop(HWND hWnd, bool onTop) {
+    if (!hWnd) return;
+    SetWindowPos(hWnd, onTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+}
+
 void Save_OpenWindows(const char* className) {
     HKEY hKey;
     std::string fullPath = std::format("{}\\{}", APP_REG_ROOT, SETTINGS_CLASS_NAME);
     std::vector<std::string> windows;
 
     if (RegOpenKeyExA(HKEY_CURRENT_USER, fullPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-        DWORD size = 0;
-        RegQueryValueExA(hKey, "OpenWindows", NULL, NULL, NULL, &size);
-        if (size > 0) {
-            std::vector<char> buf(size);
-            RegQueryValueExA(hKey, "OpenWindows", NULL, NULL, (LPBYTE)buf.data(), &size);
-            const char* p = buf.data();
-            while (*p) {
-                if (strcmp(p, className) != 0) // avoid duplicates
-                    windows.push_back(p);
-                p += strlen(p) + 1;
-            }
+        for (auto& existing : RegReadMultiSz(hKey, "OpenWindows")) {
+            if (existing != className)
+                windows.push_back(std::move(existing));
         }
         RegCloseKey(hKey);
     }
@@ -815,10 +884,11 @@ void Save_OpenWindows(const char* className) {
 }
 
 void Session_AddWindow(HWND hWnd, LPARAM lParam) {
+    (void)lParam;
     ApplyDarkMode(hWnd);
 
     char className[256] = {};
-    GetClassNameA(hWnd, className, sizeof(className));
+    if (GetClassNameA(hWnd, className, sizeof(className)) == 0) return;
 
     std::string winKey;
     if (strcmp(className, MARKET_CLASS_NAME) == 0) {
@@ -834,10 +904,11 @@ void Session_AddWindow(HWND hWnd, LPARAM lParam) {
         if (RegGetDword(winKey.c_str(), "AlwaysOnTop", 0)) {
             if (strcmp(className, MARKET_CLASS_NAME) == 0)
                 SetMarketAlwaysOnTop(hWnd, true);
-            else ToggleWindowAlwaysOnTop(winKey.c_str());                        
+            else
+                SetWindowAlwaysOnTop(hWnd, true);
         }
 
-        if (strcmp(className, COINS_CLASS_NAME) != 0) { // Coins is always open on boot, no need to track in registry
+        if (strcmp(className, COINS_CLASS_NAME) != 0) {
             Save_OpenWindows(className);
         }
     }
@@ -845,7 +916,7 @@ void Session_AddWindow(HWND hWnd, LPARAM lParam) {
 
 void Session_RemoveWindow(HWND hWnd) {
     char className[256] = {};
-    GetClassNameA(hWnd, className, sizeof(className));
+    if (GetClassNameA(hWnd, className, sizeof(className)) == 0) return;
     
     EnumContext ctx = { hWnd, className, false };
     EnumWindows(FindEnumWindowsProc, (LPARAM)&ctx);
@@ -856,17 +927,9 @@ void Session_RemoveWindow(HWND hWnd) {
     std::vector<std::string> windows;
 
     if (RegOpenKeyExA(HKEY_CURRENT_USER, fullPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-        DWORD size = 0;
-        RegQueryValueExA(hKey, "OpenWindows", NULL, NULL, NULL, &size);
-        if (size > 0) {
-            std::vector<char> buf(size);
-            RegQueryValueExA(hKey, "OpenWindows", NULL, NULL, (LPBYTE)buf.data(), &size);
-            const char* p = buf.data();
-            while (*p) {
-                if (strcmp(p, className) != 0)
-                    windows.push_back(p);
-                p += strlen(p) + 1;
-            }
+        for (auto& existing : RegReadMultiSz(hKey, "OpenWindows")) {
+            if (existing != className)
+                windows.push_back(std::move(existing));
         }
         RegCloseKey(hKey);
     }
@@ -939,6 +1002,11 @@ void Settings_Market_CleanupOldWindows() {
         return;
 
     const std::string prefix = std::string(MARKET_CLASS_NAME) + "_";
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    std::chrono::sys_days todaySd = std::chrono::year_month_day{
+        std::chrono::year{st.wYear}, std::chrono::month{st.wMonth}, std::chrono::day{st.wDay}};
+    long todayDays = (long)todaySd.time_since_epoch().count();
 
     std::vector<std::string> toDelete;
     char subKeyName[256];
@@ -949,13 +1017,10 @@ void Settings_Market_CleanupOldWindows() {
             break;
 
         std::string name(subKeyName);
-        if (!name.starts_with(prefix)) continue; // not a per-symbol Market_* key
+        if (!name.starts_with(prefix)) continue;
 
         long openedDays;
-        if (!Market_ReadOpenDateDays(name, openedDays)) continue; // no date stamped, leave alone
-
-        auto today = std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now());
-        long todayDays = (long)today.time_since_epoch().count();
+        if (!Market_ReadOpenDateDays(name, openedDays)) continue;
 
         if (todayDays - openedDays > MARKET_REGISTRY_MAX_AGE_DAYS)
             toDelete.push_back(name);
@@ -1041,27 +1106,21 @@ void Session_RestoreWindows(
     std::string fullPath = std::format("{}\\{}", APP_REG_ROOT, SETTINGS_CLASS_NAME);
     if (RegOpenKeyExA(HKEY_CURRENT_USER, fullPath.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS) return;
 
-    DWORD size = 0;
-    RegQueryValueExA(hKey, "OpenWindows", NULL, NULL, NULL, &size);
-    if (size == 0) { RegCloseKey(hKey); return; }
-
-    std::vector<char> buf(size);
-    RegQueryValueExA(hKey, "OpenWindows", NULL, NULL, (LPBYTE)buf.data(), &size);
+    auto windowClasses = RegReadMultiSz(hKey, "OpenWindows");
     RegCloseKey(hKey);
-    const char* p = buf.data();
-    while (*p) {
-        std::string cls = p;
-        if (cls == DIAMONDS_CLASS_NAME)  { 
-            StartDiamonds(); 
+
+    for (const auto& cls : windowClasses) {
+        if (cls == DIAMONDS_CLASS_NAME)  {
+            StartDiamonds();
         }
-        else if (cls == SETTINGS_CLASS_NAME)  { 
-            StartSettings(); 
+        else if (cls == SETTINGS_CLASS_NAME)  {
+            StartSettings();
         }
-        else if (cls == ORDERS_CLASS_NAME)    { 
-            StartOrders(); 
+        else if (cls == ORDERS_CLASS_NAME)    {
+            StartOrders();
         }
-        else if (cls == DEBUGLOG_CLASS_NAME)  { 
-            StartDebugLog(); 
+        else if (cls == DEBUGLOG_CLASS_NAME)  {
+            StartDebugLog();
         }
         else if (cls == MARKET_CLASS_NAME) {
             std::string tsSaved = RegGetString(SETTINGS_CLASS_NAME, "OpenWindows_Market");
@@ -1069,6 +1128,7 @@ void Session_RestoreWindows(
                 StartMarket("", 0);
             } else {
                 size_t start = 0;
+                std::string lastSym;
                 while (start < tsSaved.length()) {
                     size_t end = tsSaved.find(' ', start);
                     if (end == std::string::npos) end = tsSaved.length();
@@ -1076,18 +1136,22 @@ void Session_RestoreWindows(
                     auto dot = token.find('.');
                     if (dot != std::string::npos) {
                         int conId = 0;
-                        try { conId = std::stoi(token.substr(0, dot)); } catch (...) { conId = 0; }
-                        if (conId > 0) {
+                        std::string idPart = token.substr(0, dot);
+                        auto [ptr, ec] = std::from_chars(idPart.data(), idPart.data() + idPart.size(), conId);
+                        if (ec == std::errc{} && ptr == idPart.data() + idPart.size() && conId > 0) {
                             std::string sym = token.substr(dot + 1);
-                            Settings_Market_SetOpenedLast(std::string(MARKET_CLASS_NAME) + "_" + sym);
-                            StartMarket(sym, conId);
+                            if (!sym.empty()) {
+                                lastSym = sym;
+                                StartMarket(sym, conId);
+                            }
                         }
                     }
                     start = end + 1;
                 }
+                if (!lastSym.empty())
+                    Settings_Market_SetOpenedLast(std::string(MARKET_CLASS_NAME) + "_" + lastSym);
             }
         }
-        p += strlen(p) + 1;
     }
 }
 
@@ -1104,8 +1168,7 @@ static const char* OPENCLAW_CRED_TARGET = "OpenClaw_Hook_Token";
 // Saves a single secret under `target`. Empty secret deletes the entry.
 static bool Credentials_SaveSecret(const char* target, const std::string& secret) {
     if (secret.empty()) {
-        CredDeleteA(target, CRED_TYPE_GENERIC, 0);
-        return true;
+        return CredDeleteA(target, CRED_TYPE_GENERIC, 0) == TRUE || GetLastError() == ERROR_NOT_FOUND;
     }
     CREDENTIALA cred = {};
     cred.Type               = CRED_TYPE_GENERIC;
@@ -1121,17 +1184,19 @@ static bool Credentials_LoadSecret(const char* target, std::string& outSecret) {
     PCREDENTIALA pcred = nullptr;
     if (!CredReadA(target, CRED_TYPE_GENERIC, 0, &pcred) || !pcred)
         return false;
-    outSecret.assign((const char*)pcred->CredentialBlob, pcred->CredentialBlobSize);
+    if (pcred->CredentialBlob && pcred->CredentialBlobSize > 0) {
+        outSecret.assign(reinterpret_cast<const char*>(pcred->CredentialBlob), pcred->CredentialBlobSize);
+        SecureZeroMemory(pcred->CredentialBlob, pcred->CredentialBlobSize);
+    } else {
+        outSecret.clear();
+    }
     CredFree(pcred);
     return true;
 }
 
-// Saves username + password, replacing any existing entry. Passing both
-// empty deletes the stored credential instead of writing an empty one.
 static bool Credentials_Save(const std::string& username, const std::string& password) {
     if (username.empty() && password.empty()) {
-        CredDeleteA(CRED_TARGET_NAME, CRED_TYPE_GENERIC, 0);
-        return true;
+        return CredDeleteA(CRED_TARGET_NAME, CRED_TYPE_GENERIC, 0) == TRUE || GetLastError() == ERROR_NOT_FOUND;
     }
 
     CREDENTIALA cred = {};
@@ -1145,16 +1210,18 @@ static bool Credentials_Save(const std::string& username, const std::string& pas
     return CredWriteA(&cred, 0) == TRUE;
 }
 
-// Loads the username + password previously saved by Credentials_Save().
-// Returns false (leaving outUsername/outPassword untouched) if nothing is
-// currently stored under CRED_TARGET_NAME.
 static bool Credentials_Load(std::string& outUsername, std::string& outPassword) {
     PCREDENTIALA pcred = nullptr;
     if (!CredReadA(CRED_TARGET_NAME, CRED_TYPE_GENERIC, 0, &pcred) || !pcred)
         return false;
 
     outUsername = pcred->UserName ? pcred->UserName : "";
-    outPassword.assign((char*)pcred->CredentialBlob, pcred->CredentialBlobSize);
+    if (pcred->CredentialBlob && pcred->CredentialBlobSize > 0) {
+        outPassword.assign(reinterpret_cast<const char*>(pcred->CredentialBlob), pcred->CredentialBlobSize);
+        SecureZeroMemory(pcred->CredentialBlob, pcred->CredentialBlobSize);
+    } else {
+        outPassword.clear();
+    }
 
     CredFree(pcred);
     return true;

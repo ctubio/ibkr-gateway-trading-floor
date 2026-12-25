@@ -16,9 +16,11 @@ struct SparkHistory {
     std::deque<SparkPoint> priceHistory;
 
     void AddPrice(double price) {
+        if (!std::isfinite(price)) return;
         ULONGLONG now = GetTickCount64();
         if (!data.empty() && data.back().price == price) return;
-        if (data.size() > 1 && data[data.size() - 2].date > now - 30000) data.pop_back();
+        const ULONGLONG coalesceCutoff = (now > 30000) ? now - 30000 : 0;
+        if (data.size() > 1 && data[data.size() - 2].date > coalesceCutoff) data.pop_back();
         data.push_back({ now, price });
         if (data.size() > kMaxPoints) data.erase(data.begin());
 
@@ -252,7 +254,9 @@ public:
 class Sparkline : public SparklineEngine {
 public:
     void Draw(HDC hdc, RECT clientRect, float W, float H) {
+        if (!hdc || W <= 0.0f || H <= 0.0f) return;
         Gdiplus::Graphics graphics(hdc);
+        if (graphics.GetLastStatus() != Gdiplus::Ok) return;
         DrawLineAndDots(graphics, (float)clientRect.left, (float)clientRect.top, W, H,
                          /*dotAreaWidth=*/15.0f, /*minRadius=*/1.5f, /*maxRadius=*/4.5f,
                          /*flatPriceEpsilon=*/1.0,

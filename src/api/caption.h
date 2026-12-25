@@ -8,6 +8,13 @@ struct CaptionCache {
     int w{}, h{};
     HTHEME theme{};
 
+    ~CaptionCache() { Free(true); }
+    CaptionCache() = default;
+    CaptionCache(const CaptionCache&) = delete;
+    CaptionCache& operator=(const CaptionCache&) = delete;
+    CaptionCache(CaptionCache&&) = delete;
+    CaptionCache& operator=(CaptionCache&&) = delete;
+
     void Free(bool alsoTheme) {
         if (dc) {
             if (old) SelectObject(dc.get(), old);
@@ -74,12 +81,14 @@ static void Caption_UpdateMargins(HWND hWnd) {
 
 static void Caption_DrawIcon(HWND hWnd, HDC dc, void* bits, int width, int height,
                              int verticalOffset = 0) {
+    if (!bits || width <= 0 || height <= 0) return;
     HICON icon = (HICON)SendMessage(hWnd, WM_GETICON, ICON_SMALL, 0);
     if (!icon) icon = (HICON)GetClassLongPtr(hWnd, GCLP_HICONSM);
     if (!icon) return;
 
-    const int iconW = GetSystemMetrics(SM_CXSMICON);
-    const int iconH = GetSystemMetrics(SM_CYSMICON);
+    const UINT dpi = GetDpiForWindow(hWnd);
+    const int iconW = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+    const int iconH = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
     const int iconX = 8;
     const int iconY = verticalOffset + (height - verticalOffset - iconH) / 2;
     DrawIconEx(dc, iconX, iconY, icon, iconW, iconH, 0, NULL, DI_NORMAL);
@@ -112,7 +121,10 @@ static bool Caption_HandleNcMessages(HWND hWnd, UINT message, WPARAM wParam,
         if (DwmDefWindowProc(hWnd, message, wParam, lParam, &result)) return true;
         POINT clientPt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ScreenToClient(hWnd, &clientPt);
-        if (clientPt.y >= 0 && clientPt.y < Caption_H(hWnd)) {
+        RECT rc = {};
+        if (GetClientRect(hWnd, &rc) &&
+            clientPt.x >= 0 && clientPt.x < rc.right &&
+            clientPt.y >= 0 && clientPt.y < Caption_H(hWnd)) {
             result = HTCAPTION;
             return true;
         }

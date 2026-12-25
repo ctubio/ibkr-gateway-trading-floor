@@ -17,12 +17,17 @@ static std::string Fundamentals_NormalizeHost(std::string host) {
     size_t b = host.find_first_not_of(" \t\r\n");
     size_t e = host.find_last_not_of(" \t\r\n");
     host = (b == std::string::npos) ? std::string() : host.substr(b, e - b + 1);
-    for (const char* scheme : { "https://", "http://" })
-        if (host.rfind(scheme, 0) == 0) { host.erase(0, strlen(scheme)); break; }
-    size_t slash = host.find('/');
-    if (slash != std::string::npos) host.erase(slash);
-    size_t colon = host.find(':');
-    if (colon != std::string::npos) host.erase(colon);
+    std::string hostLower = host;
+    std::transform(hostLower.begin(), hostLower.end(), hostLower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (hostLower.rfind("https://", 0) == 0) host.erase(0, 8);
+    else if (hostLower.rfind("http://", 0) == 0) host.erase(0, 7);
+    size_t cut = host.find_first_of("/?#");
+    if (cut != std::string::npos) host.erase(cut);
+    if (!host.empty() && host.front() != '[') {
+        size_t colon = host.find(':');
+        if (colon != std::string::npos) host.erase(colon);
+    }
     return host;
 }
 
@@ -46,15 +51,22 @@ static bool Fundamentals_HttpPost(const std::string& host, INTERNET_PORT port,
     HINTERNET hReq = HttpOpenRequestA(hConn, "POST", path.c_str(), NULL, NULL, NULL, reqFlags, 0);
     bool ok = false;
     if (hReq) {
-        std::string headers = "Content-Type: application/json\r\nAuthorization: Bearer " + token + "\r\n";
-        if (HttpSendRequestA(hReq, headers.c_str(), (DWORD)headers.size(),
-                             (LPVOID)body.data(), (DWORD)body.size())) {
-            DWORD len = sizeof(status);
-            status = 0;
-            HttpQueryInfoA(hReq, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &len, NULL);
-            char chunk[2048]; DWORD n = 0;
-            while (InternetReadFile(hReq, chunk, sizeof(chunk), &n) && n > 0) response.append(chunk, n);
-            ok = true;
+        if (token.find_first_of("\r\n") == std::string::npos) {
+            std::string headers = "Content-Type: application/json\r\nAuthorization: Bearer " + token + "\r\n";
+            if (HttpSendRequestA(hReq, headers.c_str(), (DWORD)headers.size(),
+                                 (LPVOID)body.data(), (DWORD)body.size())) {
+                DWORD len = sizeof(status);
+                status = 0;
+                if (!HttpQueryInfoA(hReq, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &len, NULL))
+                    status = 0;
+                constexpr size_t MAX_RESP_BYTES = 64 * 1024;
+                char chunk[2048]; DWORD n = 0;
+                while (response.size() < MAX_RESP_BYTES && InternetReadFile(hReq, chunk, sizeof(chunk), &n) && n > 0) {
+                    const size_t remain = MAX_RESP_BYTES - response.size();
+                    response.append(chunk, std::min<size_t>(n, remain));
+                }
+                ok = true;
+            }
         }
         InternetCloseHandle(hReq);
     }
@@ -95,16 +107,17 @@ static void OpenClaw_PostSymbol(HWND hWnd, const std::string& rawSymbol,
         std::thread([symbol, host, token, body, hookPath, logLabel]() {
             try {
                 std::string resp; DWORD status = 0;
-                if (!Fundamentals_HttpPost(host, OPENCLAW_HOOK_PORT, hookPath, token, body, resp, status))
-                    LogDebug(std::format("OpenClaw: could not reach {}:{}", host, (int)OPENCLAW_HOOK_PORT));
-                else if (status == 200 || status == 202)
-                    LogDebug("OpenClaw: " + logLabel + " for " + symbol + " submitted.");
-                else
-                    LogDebug(std::format("OpenClaw: HTTP {} for {} ({}): {}", status, symbol, hookPath, resp.substr(0, 300)));
+                if (!Fundamentals_HttpPost(host, OPENCLAW_HOOK_PORT, hookPath, token, body, resp, status)) {
+                    if (!appShuttingDown) LogDebug(std::format("OpenClaw: could not reach {}:{}", host, (int)OPENCLAW_HOOK_PORT));
+                } else if (status == 200 || status == 202) {
+                    if (!appShuttingDown) LogDebug("OpenClaw: " + logLabel + " for " + symbol + " submitted.");
+                } else {
+                    if (!appShuttingDown) LogDebug(std::format("OpenClaw: HTTP {} for {} ({}): {}", status, symbol, hookPath, resp.substr(0, 300)));
+                }
             } catch (const std::exception& e) {
-                LogDebug(std::string("OpenClaw request failed: ") + e.what());
+                if (!appShuttingDown) LogDebug(std::string("OpenClaw request failed: ") + e.what());
             } catch (...) {
-                LogDebug("OpenClaw request failed (unknown error).");
+                if (!appShuttingDown) LogDebug("OpenClaw request failed (unknown error).");
             }
         }).detach();
     } catch (const std::exception& e) {

@@ -18,6 +18,7 @@ struct SoundQueue {
             std::lock_guard<std::mutex> lock(mutex);
             running = false;
         }
+        PlaySoundA(NULL, NULL, 0);
         cv.notify_all();
         if (worker.joinable()) {
             worker.join();
@@ -76,22 +77,37 @@ void PlaySound_Async(int resourceId, bool addQueue = true) {
 // ── Shared TTS Engine ─────────────────────────────────────────────────────
 
 class SharedTtsEngine {
-    ISpVoice*  voice_    = nullptr;
-    bool       comInit_  = false;
-    int        refCount_ = 0;
+    ISpVoice*  voice_        = nullptr;
+    bool       ownsComInit_  = false;
+    bool       comChecked_   = false;
+    DWORD      ownerThread_  = 0;
+    int        refCount_     = 0;
     std::mutex mutex_;
 
 public:
-    // Acquires a reference, lazily creating the engine on the first caller.
-    // Returns false if SAPI couldn't be initialized, caller should treat
-    // its own "TTS on" toggle as failed and not hold a reference.
+    ~SharedTtsEngine() {
+        if (voice_) {
+            voice_->Speak(NULL, SVSFPurgeBeforeSpeak, NULL);
+            voice_->Release();
+            voice_ = nullptr;
+        }
+        if (ownsComInit_ && ownerThread_ == GetCurrentThreadId()) {
+            CoUninitialize();
+            ownsComInit_ = false;
+        }
+    }
+
     bool Acquire() {
         std::lock_guard<std::mutex> lk(mutex_);
         if (voice_) { ++refCount_; return true; }
 
-        if (!comInit_) {
-            HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-            comInit_ = SUCCEEDED(hr) || (hr == RPC_E_CHANGED_MODE);
+        if (!comChecked_) {
+            HRESULT comHr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+            if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE)
+                return false;
+            ownsComInit_ = SUCCEEDED(comHr);
+            ownerThread_ = GetCurrentThreadId();
+            comChecked_ = true;
         }
         HRESULT hr = CoCreateInstance(CLSID_SpVoice, NULL, CLSCTX_ALL, IID_ISpVoice, (void**)&voice_);
         if (FAILED(hr)) { voice_ = nullptr; return false; }

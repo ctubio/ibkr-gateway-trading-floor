@@ -124,6 +124,7 @@ public:
     }
 
     void stop() {
+        if (onCoreThread()) return;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!stopping_) {
@@ -216,10 +217,13 @@ private:
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 for (;;) {
-                    if (stopping_) {
-                        if (tasks_.empty()) return;
-                        break;
-                    }
+            if (stopping_) {
+                if (tasks_.empty()) {
+                    std::lock_guard<std::mutex> idLock(mutex_);
+                    workerId_ = std::thread::id{};
+                    return;
+                }
+            }
                     if (!tasks_.empty()) break;
                     if (delayed_.empty()) {
                         cv_.wait(lock);

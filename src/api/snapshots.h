@@ -78,8 +78,9 @@ struct L1Book {
     }
 
     double RangePct(double lo, double hi) const {
+        if (!std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(last)) return 0.0;
         double range = hi - lo;
-        if (range <= 0 || last <= 0) return 0.0;
+        if (lo <= 0.0 || range <= 0.0 || last <= 0.0) return 0.0;
         return (last - lo) / range * 100.0;
     }
     double Week52RangePct() const { return RangePct(low52, high52); }

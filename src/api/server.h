@@ -188,9 +188,9 @@ static HttpFramingResult HttpParseRequestFraming(
             return HttpFramingResult::BadRequest;
         const std::string_view name = line.substr(0, colon);
         const std::string_view value = line.substr(colon + 1);
-        if (_stricmp(std::string(name).c_str(), "Transfer-Encoding") == 0)
+        if (name.size() == 17 && _strnicmp(name.data(), "Transfer-Encoding", 17) == 0)
             return HttpFramingResult::BadRequest;
-        if (_stricmp(std::string(name).c_str(), "Content-Length") == 0) {
+        if (name.size() == 14 && _strnicmp(name.data(), "Content-Length", 14) == 0) {
             if (hasContentLength)
                 return HttpFramingResult::BadRequest;
             hasContentLength = true;
@@ -232,7 +232,8 @@ static int HttpResolveConIdForSymbol(const std::string& symbol) {
 static bool HttpSendAll(SOCKET socket, const char* data, size_t size) {
     size_t sent = 0;
     while (sent < size) {
-        const int n = send(socket, data + sent, static_cast<int>(size - sent), 0);
+        const int chunk = static_cast<int>(std::min<size_t>(size - sent, 1024 * 1024));
+        const int n = send(socket, data + sent, chunk, 0);
         if (n <= 0) return false;
         sent += static_cast<size_t>(n);
     }
@@ -336,12 +337,14 @@ static std::string HandleGetPositions() {
 // GET /position/{SYMBOL}  →  JSON object for a single position (or empty on miss)
 static std::string HandleGetPositionBySymbol(const std::string& symbol) {
     std::string upper = symbol;
-    std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
+    std::transform(upper.begin(), upper.end(), upper.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
 
     const auto positions = api().positions();
     for (const auto& [conId, pos] : *positions) {
         std::string posSymbol = pos.symbol;
-        std::transform(posSymbol.begin(), posSymbol.end(), posSymbol.begin(), ::toupper);
+        std::transform(posSymbol.begin(), posSymbol.end(), posSymbol.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
         if (posSymbol == upper) {
             return PositionToJson(pos).dump();
         }
@@ -372,15 +375,20 @@ static std::string News_LoadCache(const std::string& dateKey) {
     if (RegOpenKeyExA(HKEY_CURRENT_USER, fullPath.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS)
         return "";
 
+    DWORD type = 0;
     DWORD size = 0;
-    if (RegQueryValueExA(hKey, dateKey.c_str(), NULL, NULL, NULL, &size) != ERROR_SUCCESS || size == 0) {
+    if (RegQueryValueExA(hKey, dateKey.c_str(), NULL, &type, NULL, &size) != ERROR_SUCCESS ||
+        (type != REG_SZ && type != REG_EXPAND_SZ) || size == 0) {
         RegCloseKey(hKey);
         return "";
     }
-    std::vector<char> buf(size);
-    RegQueryValueExA(hKey, dateKey.c_str(), NULL, NULL, (LPBYTE)buf.data(), &size);
+    std::vector<char> buf(static_cast<size_t>(size) + 1, '\0');
+    DWORD readSize = size;
+    LSTATUS st = RegQueryValueExA(hKey, dateKey.c_str(), NULL, &type, (LPBYTE)buf.data(), &readSize);
     RegCloseKey(hKey);
-    return std::string(buf.data());
+    if (st != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ))
+        return "";
+    return std::string(buf.data(), strnlen(buf.data(), readSize));
 }
 
 // Save a news entry to the registry under the News subkey
@@ -424,15 +432,16 @@ static int News_CleanupCache(int maxAgeDays = 7) {
     // Enumerate all values and collect names to delete
     std::vector<std::string> toDelete;
     DWORD index = 0;
-    char valueName[32];
-    DWORD nameSize = sizeof(valueName);
-    while (RegEnumValueA(hKey, index++, valueName, &nameSize,
-                         NULL, NULL, NULL, NULL) == ERROR_SUCCESS) {
-        std::string name(valueName);
-        // Keys are YYYY-MM-DD; lexicographic comparison works for ISO dates
+    char valueName[256];
+    while (true) {
+        DWORD nameSize = sizeof(valueName);
+        LSTATUS status = RegEnumValueA(hKey, index++, valueName, &nameSize,
+                                       NULL, NULL, NULL, NULL);
+        if (status == ERROR_MORE_DATA) continue;
+        if (status != ERROR_SUCCESS) break;
+        std::string name(valueName, nameSize);
         if (name.size() == 10 && name < cutoff)
             toDelete.push_back(name);
-        nameSize = sizeof(valueName);
     }
 
     for (const auto& name : toDelete)
@@ -452,6 +461,7 @@ static int News_CleanupCache(int maxAgeDays = 7) {
 
 // ── Minimal HTML entity decoding (mirrors BeautifulSoup's automatic decoding) ──
 static void Utf8AppendCodepoint(std::string& out, unsigned int cp) {
+    if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return;
     if (cp <= 0x7F) {
         out += (char)cp;
     } else if (cp <= 0x7FF) {
@@ -490,12 +500,15 @@ static std::string HtmlDecodeEntities(const std::string& in) {
                     bool hex = (body.size() > 1 && (body[1] == 'x' || body[1] == 'X'));
                     std::string numPart = body.substr(hex ? 2 : 1);
                     if (!numPart.empty()) {
-                        try {
-                            unsigned int cp = (unsigned int)std::stoul(numPart, nullptr, hex ? 16 : 10);
+                        unsigned int cp = 0;
+                        auto [ptr, ec] = std::from_chars(
+                            numPart.data(), numPart.data() + numPart.size(), cp, hex ? 16 : 10);
+                        if (ec == std::errc{} && ptr == numPart.data() + numPart.size() &&
+                            cp > 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) {
                             Utf8AppendCodepoint(out, cp);
                             i = semi + 1;
                             continue;
-                        } catch (...) {}
+                        }
                     }
                 } else {
                     auto it = namedEntities.find(body);
@@ -515,7 +528,8 @@ static std::string HtmlDecodeEntities(const std::string& in) {
 // ── Tiny attribute / class helpers ────────────────────────────────────────────
 static std::string HtmlExtractAttr(const std::string& tag, const std::string& attrName) {
     std::string lowerTag = tag;
-    std::transform(lowerTag.begin(), lowerTag.end(), lowerTag.begin(), ::tolower);
+    std::transform(lowerTag.begin(), lowerTag.end(), lowerTag.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     std::string needle = attrName + "=";
     size_t pos = lowerTag.find(needle);
     while (pos != std::string::npos) {
@@ -599,7 +613,7 @@ static std::string HtmlFindElementBodyIf(const std::string& html, const std::str
     for (auto it = begin; it != end; ++it) {
         std::string tag = it->str();
         if (!matches(tag)) continue;
-        if (tag.size() >= 2 && tag[tag.size() - 2] == '/') return ""; // self-closed, no body
+        if (tag.size() >= 2 && tag[tag.size() - 2] == '/') continue; // self-closed, no body
 
         size_t contentStart = (size_t)it->position() + tag.size();
         const std::regex& tagRe = patterns->second;
@@ -636,7 +650,8 @@ static std::string HtmlFindContentDiv(const std::string& html) {
 static std::string HtmlFindDivByClassSubstring(const std::string& html, const std::vector<std::string>& needles) {
     return HtmlFindElementBodyIf(html, "div", [&](const std::string& tag) {
         std::string classAttr = HtmlExtractAttr(tag, "class");
-        std::transform(classAttr.begin(), classAttr.end(), classAttr.begin(), ::tolower);
+        std::transform(classAttr.begin(), classAttr.end(), classAttr.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         for (const auto& n : needles)
             if (classAttr.find(n) != std::string::npos) return true;
         return false;
@@ -663,6 +678,15 @@ static std::string HtmlLocateArticleBody(const std::string& html) {
     return body.empty() ? html : body;
 }
 
+static size_t HtmlFindAsciiCaseInsensitive(const std::string& haystack, const char* needle, size_t startPos) {
+    const size_t nlen = strlen(needle);
+    if (nlen == 0 || startPos + nlen > haystack.size()) return std::string::npos;
+    for (size_t i = startPos; i + nlen <= haystack.size(); ++i) {
+        if (_strnicmp(haystack.data() + i, needle, nlen) == 0) return i;
+    }
+    return std::string::npos;
+}
+
 // ── format_market_cells(): reformat <td class="market-cell"> content as "name: value" ──
 static std::string HtmlFormatMarketCells(const std::string& html) {
     static const std::regex tdOpenRe(R"(<td\b[^>]*>)", std::regex::icase);
@@ -682,7 +706,7 @@ static std::string HtmlFormatMarketCells(const std::string& html) {
         size_t tagStart = (size_t)it->position();
         if (tagStart < lastCopied) continue;
         size_t cellStart = tagStart + tag.size();
-        size_t closeTag = html.find("</td", cellStart);
+        size_t closeTag = HtmlFindAsciiCaseInsensitive(html, "</td", cellStart);
         if (closeTag == std::string::npos) continue;
         size_t closeTagEnd = html.find('>', closeTag);
         if (closeTagEnd == std::string::npos) continue;
@@ -771,7 +795,8 @@ static std::string HtmlExtractTextWithSectionBreaks(const std::string& html) {
         if (gt == std::string::npos) break;
         std::string tag = html.substr(lt, gt - lt + 1);
         std::string lowerTag = tag;
-        std::transform(lowerTag.begin(), lowerTag.end(), lowerTag.begin(), ::tolower);
+        std::transform(lowerTag.begin(), lowerTag.end(), lowerTag.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
         if (lowerTag.rfind("<!--", 0) == 0) {
             size_t closePos = html.find("-->", lt);
@@ -780,7 +805,7 @@ static std::string HtmlExtractTextWithSectionBreaks(const std::string& html) {
         }
         if (lowerTag.rfind("<script", 0) == 0 || lowerTag.rfind("<style", 0) == 0) {
             bool isScript = lowerTag.rfind("<script", 0) == 0;
-            size_t closePos = html.find(isScript ? "</script" : "</style", gt + 1);
+            size_t closePos = HtmlFindAsciiCaseInsensitive(html, isScript ? "</script" : "</style", gt + 1);
             if (closePos == std::string::npos) { i = html.size(); }
             else {
                 size_t closeGt = html.find('>', closePos);
@@ -1018,7 +1043,7 @@ static bool News_SetInternetTimeouts(HINTERNET hInet) {
     return true;
 }
 
-static std::string News_FetchHomepageHtml() {
+static std::string News_HttpGetBody(const std::string& url) {
     HINTERNET hInet = InternetOpenA("Mozilla/5.0 (compatible; OpenClawBot/1.0)", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
     if (!hInet) return "";
     if (!News_SetInternetTimeouts(hInet)) {
@@ -1026,19 +1051,44 @@ static std::string News_FetchHomepageHtml() {
         return "";
     }
 
-    HINTERNET hConn = InternetOpenUrlA(hInet, "https://tradertv-live.beehiiv.com/", NULL, 0,
+    HINTERNET hConn = InternetOpenUrlA(hInet, url.c_str(), NULL, 0,
         INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_SECURE, 0);
     if (!hConn) { InternetCloseHandle(hInet); return ""; }
 
     std::string html;
-    char chunk[8192];
-    DWORD bytesRead = 0;
-    while (InternetReadFile(hConn, chunk, sizeof(chunk), &bytesRead) && bytesRead > 0)
-        html.append(chunk, bytesRead);
+    DWORD status = 0;
+    DWORD statusLen = sizeof(status);
+    if (HttpQueryInfoA(hConn, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &statusLen, NULL) &&
+        status == 200) {
+        constexpr size_t MAX_HTML_BYTES = 2 * 1024 * 1024;
+        char chunk[8192];
+        DWORD bytesRead = 0;
+        bool readOk = false;
+        while (true) {
+            if (!InternetReadFile(hConn, chunk, sizeof(chunk), &bytesRead)) {
+                readOk = false;
+                break;
+            }
+            if (bytesRead == 0) {
+                readOk = true;
+                break;
+            }
+            if (html.size() + bytesRead > MAX_HTML_BYTES) {
+                readOk = false;
+                break;
+            }
+            html.append(chunk, bytesRead);
+        }
+        if (!readOk) html.clear();
+    }
 
     InternetCloseHandle(hConn);
     InternetCloseHandle(hInet);
     return html;
+}
+
+static std::string News_FetchHomepageHtml() {
+    return News_HttpGetBody("https://tradertv-live.beehiiv.com/");
 }
 
 // Walks <a> and <time> tags in `html` in document order, tracking the
@@ -1060,7 +1110,8 @@ static std::map<std::string, std::string> News_ParseListingDates(const std::stri
     for (auto it = begin; it != end; ++it) {
         bool isClose = (*it)[1].length() > 0;
         std::string tagName = (*it)[2].str();
-        std::transform(tagName.begin(), tagName.end(), tagName.begin(), ::tolower);
+        std::transform(tagName.begin(), tagName.end(), tagName.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         std::string attrs = (*it)[3].str();
 
         if (tagName == "a") {
@@ -1080,11 +1131,13 @@ static std::map<std::string, std::string> News_ParseListingDates(const std::stri
         std::string href = anchorStack.back();
         if (href.empty()) continue;
         if (href.rfind("http", 0) != 0) {
-            if (href.empty() || href[0] != '/') href = "/" + href;
+            if (href[0] != '/') href = "/" + href;
             href = "https://tradertv-live.beehiiv.com" + href;
+        } else if (href.rfind("https://tradertv-live.beehiiv.com/", 0) != 0) {
+            continue;
         }
 
-        dateToUrl.emplace(datetime.substr(0, 10), href); // emplace: first match for a date wins
+        dateToUrl.emplace(datetime.substr(0, 10), href);
     }
     return dateToUrl;
 }
@@ -1102,45 +1155,36 @@ static std::string News_BuildUrl(int year, int month, int day) {
     static std::map<std::string, std::string> s_listingCache;
     static ULONGLONG s_listingFetchedAt = 0;
     static std::mutex s_listingCacheMutex;
-    std::lock_guard<std::mutex> lock(s_listingCacheMutex);
-    ULONGLONG now = GetTickCount64();
-    if (s_listingFetchedAt == 0 || now - s_listingFetchedAt > 60000ULL) {
-        std::string html = News_FetchHomepageHtml();
-        if (!html.empty()) {
-            s_listingCache = News_ParseListingDates(html);
-            s_listingFetchedAt = now;
+    bool needsFetch = false;
+    {
+        std::lock_guard<std::mutex> lock(s_listingCacheMutex);
+        ULONGLONG now = GetTickCount64();
+        if (s_listingFetchedAt == 0 || now - s_listingFetchedAt > 60000ULL) {
+            needsFetch = true;
+        } else {
+            auto it = s_listingCache.find(dateKey);
+            return (it != s_listingCache.end()) ? it->second : "";
         }
     }
 
-    auto it = s_listingCache.find(dateKey);
-    return (it != s_listingCache.end()) ? it->second : "";
+    if (needsFetch) {
+        std::string html = News_FetchHomepageHtml();
+        std::map<std::string, std::string> parsed;
+        if (!html.empty()) parsed = News_ParseListingDates(html);
+        std::lock_guard<std::mutex> lock(s_listingCacheMutex);
+        if (!html.empty()) {
+            s_listingCache = std::move(parsed);
+            s_listingFetchedAt = GetTickCount64();
+        }
+        auto it = s_listingCache.find(dateKey);
+        return (it != s_listingCache.end()) ? it->second : "";
+    }
+    return "";
 }
 
-// Fetch the TraderTV page via WinInet, then run the exact same pipeline as
-// fetch_tradertv_watchlist.py's process_watchlist(): locate the article body,
-// reformat market-data table cells, extract text (with section-header blank
-// lines), strip the "click to watch" call-out, strip inline source lists,
-// strip the attribution footer, then normalise whitespace.
-// Returns empty string if the page is not found (404 / "doesn't exist" page).
 static std::string News_FetchContent(const std::string& url) {
-    HINTERNET hInet = InternetOpenA("Mozilla/5.0 (compatible; OpenClawBot/1.0)", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
-    if (!hInet) return "";
-    if (!News_SetInternetTimeouts(hInet)) {
-        InternetCloseHandle(hInet);
-        return "";
-    }
-
-    HINTERNET hConn = InternetOpenUrlA(hInet, url.c_str(), NULL, 0, INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_SECURE, 0);
-    if (!hConn) { InternetCloseHandle(hInet); return ""; }
-
-    std::string html;
-    char chunk[8192];
-    DWORD bytesRead = 0;
-    while (InternetReadFile(hConn, chunk, sizeof(chunk), &bytesRead) && bytesRead > 0)
-        html.append(chunk, bytesRead);
-
-    InternetCloseHandle(hConn);
-    InternetCloseHandle(hInet);
+    std::string html = News_HttpGetBody(url);
+    if (html.empty()) return "";
 
     // Check for 404 / not-found page (beehiiv returns a full page even for missing posts)
     if (html.find("doesn&#x27;t exist") != std::string::npos ||
@@ -1285,7 +1329,11 @@ static void ForwardTradeToCoins(const std::string& symbol, const std::string& si
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port   = htons((u_short)port);
-    inet_pton(AF_INET, host.c_str(), &addr.sin_addr);
+    if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1) {
+        LogDebug("ForwardTrade: invalid target host IP");
+        closesocket(sock);
+        return;
+    }
 
     u_long mode = 1;
     if (ioctlsocket(sock, FIONBIO, &mode) == SOCKET_ERROR) {
@@ -1295,7 +1343,12 @@ static void ForwardTradeToCoins(const std::string& symbol, const std::string& si
     }
 
     // Bound connect time explicitly; SO_SNDTIMEO does not cover connect().
-    ::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    const int connRes = ::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    if (connRes == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK) {
+        LogDebug("ForwardTrade: connect failed immediately to " + host);
+        closesocket(sock);
+        return;
+    }
     fd_set writeSet, errSet;
     FD_ZERO(&writeSet);
     FD_SET(sock, &writeSet);
@@ -1351,10 +1404,13 @@ static void ForwardTradeToCoins(const std::string& symbol, const std::string& si
             const char* begin = statusLine.data() + firstSpace + 1;
             const char* end = statusLine.data() + lineEnd;
             auto [parsed, error] = std::from_chars(begin, end, statusCode);
-            if (error != std::errc{} || parsed != end) statusCode = 0;
+            if (error != std::errc{} || (parsed - begin) != 3 ||
+                (parsed != end && *parsed != ' ') ||
+                statusCode < 100 || statusCode > 599) {
+                statusCode = 0;
+            }
         }
     }
-    while (recv(sock, rbuf, sizeof(rbuf), 0) > 0) {}
 
     closesocket(sock);
     if (statusCode < 200 || statusCode >= 300) {
@@ -1394,7 +1450,8 @@ static std::string HandlePostTrade(const std::string& body) {
 
     if (symbol.empty() || side.empty() || !std::isfinite(quantity) ||
         !std::isfinite(price) || !std::isfinite(stopPrice) ||
-        !std::isfinite(profitPrice) || quantity <= 0.0 || price <= 0.0) {
+        !std::isfinite(profitPrice) || quantity <= 0.0 || price <= 0.0 ||
+        stopPrice < 0.0 || profitPrice < 0.0) {
         return MakeHttpResponse(400, "Bad Request",
             "{\"error\":\"missing required fields: symbol, side, quantity, price\"}");
     }
@@ -1641,11 +1698,10 @@ static std::string HandlePostAlerts(const std::string& body) {
     }
 
     // ── Merge with stored values and save (same storage as the Alert Editor) ──
-    static std::mutex alertsMutex;
     std::string upStr, downStr, upCommentStr, downCommentStr;
     {
-        std::lock_guard<std::mutex> lock(alertsMutex);
-        Settings_Alerts_Load(symbol, conId, upStr, downStr, upCommentStr, downCommentStr);
+        std::lock_guard<std::mutex> lock(alertsRegistryMutex);
+        Settings_Alerts_LoadLocked(symbol, conId, upStr, downStr, upCommentStr, downCommentStr);
         if (up.price.action == AlertAction::Set)          upStr = up.price.text;
         else if (up.price.action == AlertAction::Clear)   upStr.clear();
         if (down.price.action == AlertAction::Set)        downStr = down.price.text;
@@ -1673,15 +1729,17 @@ static std::string HandlePostAlerts(const std::string& body) {
             if (upValue <= downValue)
                 return bad("'up.price' must be greater than 'down.price'");
         }
-        Settings_Alerts_Save(symbol, conId, upStr, downStr, upCommentStr, downCommentStr);
+        Settings_Alerts_SaveLocked(symbol, conId, upStr, downStr, upCommentStr, downCommentStr);
     }
 
     UiDispatcher::instance().post([conId] { Alerts_NotifyChanged(conId); });
 
     auto makeAlertJson = [](const std::string& priceStr, const std::string& commentStr) -> json {
         if (priceStr.empty()) return json(nullptr);
+        double parsedPrice = 0.0;
+        std::from_chars(priceStr.data(), priceStr.data() + priceStr.size(), parsedPrice);
         return json{
-            {"price", std::atof(priceStr.c_str())},
+            {"price", parsedPrice},
             {"comment", commentStr.empty() ? json(nullptr) : json(commentStr)}
         };
     };
@@ -1817,15 +1875,26 @@ static std::string RouteRequest(const std::string& rawRequest) {
 // ── Per-connection handler ────────────────────────────────────────────────────
 
 static void HandleHttpClient(SOCKET client) {
+    const ULONGLONG deadlineMs = GetTickCount64() + 5000ULL;
+    auto updateRecvTimeout = [client, deadlineMs]() -> bool {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadlineMs) return false;
+        DWORD remain = static_cast<DWORD>(deadlineMs - now);
+        return setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+                          reinterpret_cast<const char*>(&remain), sizeof(remain)) != SOCKET_ERROR;
+    };
+
     std::string buf;
     buf.reserve(2048);
     std::string response;
     char tmp[1024];
+    size_t searchFrom = 0;
     while (true) {
+        if (!updateRecvTimeout()) break;
         int n = recv(client, tmp, sizeof(tmp) - 1, 0);
         if (n <= 0) break;
         buf.append(tmp, n);
-        const size_t headEnd = buf.find("\r\n\r\n");
+        const size_t headEnd = buf.find("\r\n\r\n", searchFrom);
         if (headEnd != std::string::npos) {
             if (headEnd > HTTP_MAX_HEADER_SIZE) {
                 response = MakeHttpResponse(431, "Request Header Fields Too Large",
@@ -1833,6 +1902,7 @@ static void HandleHttpClient(SOCKET client) {
             }
             break;
         }
+        searchFrom = buf.size() >= 3 ? buf.size() - 3 : 0;
         if (buf.size() > HTTP_MAX_HEADER_SIZE) {
             response = MakeHttpResponse(431, "Request Header Fields Too Large",
                 "{\"error\":\"request headers too large\"}");
@@ -1867,6 +1937,7 @@ static void HandleHttpClient(SOCKET client) {
                         const size_t bodyStart = buf.find("\r\n\r\n") + 4;
                         const size_t expectedSize = bodyStart + contentLength;
                         while (buf.size() < expectedSize) {
+                            if (!updateRecvTimeout()) break;
                             int n = recv(client, tmp, sizeof(tmp) - 1, 0);
                             if (n <= 0) break;
                             buf.append(tmp, n);
@@ -1895,6 +1966,8 @@ static void HandleHttpClient(SOCKET client) {
 // ── Server loop ───────────────────────────────────────────────────────────────
 
 static void HttpServerLoop() {
+    IN_ADDR allowedAddr{};
+    const bool hasAllowedAddr = inet_pton(AF_INET, HTTP_ALLOWED_CLIENT_IPV4, &allowedAddr) == 1;
     while (httpRunning.load()) {
         fd_set readSet;
         FD_ZERO(&readSet);
@@ -1910,8 +1983,8 @@ static void HttpServerLoop() {
             reinterpret_cast<sockaddr*>(&peer), &peerSize);
         if (client == INVALID_SOCKET) continue;
 
-        if (peer.sin_family != AF_INET ||
-            peer.sin_addr.s_addr != inet_addr(HTTP_ALLOWED_CLIENT_IPV4)) {
+        if (!hasAllowedAddr || peer.sin_family != AF_INET ||
+            peer.sin_addr.s_addr != allowedAddr.s_addr) {
             LogDebug("HTTP API: rejected connection from non-allowlisted client");
             closesocket(client);
             continue;
@@ -1969,11 +2042,12 @@ static void HttpClientWorkerLoop() {
 // ── Public API ────────────────────────────────────────────────────────────────
 
 static bool HttpServer_Start() {
+    if (httpRunning.load() || httpListenSocket != INVALID_SOCKET) return true;
     httpListenSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (httpListenSocket == INVALID_SOCKET) return false;
 
     BOOL yes = TRUE;
-    setsockopt(httpListenSocket, SOL_SOCKET, SO_REUSEADDR,
+    setsockopt(httpListenSocket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
                reinterpret_cast<const char*>(&yes), sizeof(yes));
 
     sockaddr_in addr{};
@@ -2021,13 +2095,13 @@ static bool HttpServer_Start() {
 static void HttpServer_Stop() {
     httpRunning.store(false);
 
+    if (httpThread.joinable()) {
+        httpThread.join();
+    }
+
     if (httpListenSocket != INVALID_SOCKET) {
         closesocket(httpListenSocket);
         httpListenSocket = INVALID_SOCKET;
-    }
-
-    if (httpThread.joinable()) {
-        httpThread.join();
     }
 
     {
@@ -2047,7 +2121,8 @@ static void HttpServer_Stop() {
 class HttpServerRAII {
 public:
     HttpServerRAII() {
-        HttpServer_Start();
+        if (!HttpServer_Start())
+            LogDebug("HTTP API: failed to start listener on port " + std::to_string(HTTP_SERVER_PORT));
     }
     ~HttpServerRAII() {
         HttpServer_Stop();

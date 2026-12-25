@@ -63,12 +63,13 @@ void StartMarket(const std::string& symbol = "", int conId = 0) {
         if (hFlaggedWnd && IsWindow(hFlaggedWnd)) {
             // Flagged window is still open -- only steal its slot once
             // we're already at capacity.
-            if ((int)marketStates.size() >= MAX_MARKET_WINDOWS) {
+            if (marketStates.size() >= MAX_MARKET_WINDOWS) {
                 WINDOWPLACEMENT wp = { sizeof(WINDOWPLACEMENT) };
-                GetWindowPlacement(hFlaggedWnd, &wp);
-                SaveWinPositionRaw(key,
-                    wp.rcNormalPosition.left, wp.rcNormalPosition.top,
-                    windowMarketWidth, windowMarketHeight);
+                if (GetWindowPlacement(hFlaggedWnd, &wp)) {
+                    SaveWinPositionRaw(key,
+                        wp.rcNormalPosition.left, wp.rcNormalPosition.top,
+                        windowMarketWidth, windowMarketHeight);
+                }
                 DestroyWindow(hFlaggedWnd); // synchronous -- runs WM_DESTROY, which re-flags itself
             }
         } else {
@@ -490,7 +491,7 @@ static void Market_Layout(HWND hWnd, TsState* state, bool layoutOrderControls = 
     const int hdrH  = Caption_H(hWnd) + HEADER_H;
     const int barH  = (state->orderBarVisible) ? ORDER_BAR_H / (state->compactBar() ? 2 : 1) : 0;
     const int bodyY = hdrH + barH;
-    const int bodyH = rc.bottom - hdrH - barH;
+    const int bodyH = std::max(0, static_cast<int>(rc.bottom) - hdrH - barH);
     const int bodyW = rc.right;
 
     const int splitThick = 4;
@@ -518,18 +519,20 @@ static void Market_Layout(HWND hWnd, TsState* state, bool layoutOrderControls = 
     ShowWindow(state->hTsListF1000, SW_SHOW);
 
     const UINT deferFlags = SWP_NOZORDER | SWP_NOACTIVATE;
-    HDWP deferPos = BeginDeferWindowPos(5);
-    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hL2List, NULL, 0, bodyY, L2_W, leftTopH, deferFlags);
-    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hExecList, NULL, 0, bodyY + leftTopH + splitThick, L2_W, leftBotH, deferFlags);
-    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsList, NULL, tsX, tsTopY, leftW, tsListH, deferFlags);
-    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsListF100, NULL, tsX + leftW + splitThick, tsTopY, rightW, topH, deferFlags);
-    if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsListF1000, NULL, tsX + leftW + splitThick, tsTopY + topH + splitThick, rightW, botH, deferFlags);
-    if (!deferPos || !EndDeferWindowPos(deferPos)) {
-        MoveWindow(state->hL2List,      0, bodyY,                     L2_W, leftTopH, TRUE);
-        MoveWindow(state->hExecList,    0, bodyY + leftTopH + splitThick, L2_W, leftBotH, TRUE);
-        MoveWindow(state->hTsList,      tsX, tsTopY,                  leftW, tsListH, TRUE);
-        MoveWindow(state->hTsListF100,  tsX + leftW + splitThick, tsTopY, rightW, topH, TRUE);
-        MoveWindow(state->hTsListF1000, tsX + leftW + splitThick, tsTopY + topH + splitThick, rightW, botH, TRUE);
+    if (state->hL2List && state->hExecList && state->hTsList && state->hTsListF100 && state->hTsListF1000) {
+        HDWP deferPos = BeginDeferWindowPos(5);
+        if (deferPos) deferPos = DeferWindowPos(deferPos, state->hL2List, NULL, 0, bodyY, L2_W, leftTopH, deferFlags);
+        if (deferPos) deferPos = DeferWindowPos(deferPos, state->hExecList, NULL, 0, bodyY + leftTopH + splitThick, L2_W, leftBotH, deferFlags);
+        if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsList, NULL, tsX, tsTopY, leftW, tsListH, deferFlags);
+        if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsListF100, NULL, tsX + leftW + splitThick, tsTopY, rightW, topH, deferFlags);
+        if (deferPos) deferPos = DeferWindowPos(deferPos, state->hTsListF1000, NULL, tsX + leftW + splitThick, tsTopY + topH + splitThick, rightW, botH, deferFlags);
+        if (!deferPos || !EndDeferWindowPos(deferPos)) {
+            MoveWindow(state->hL2List,      0, bodyY,                     L2_W, leftTopH, TRUE);
+            MoveWindow(state->hExecList,    0, bodyY + leftTopH + splitThick, L2_W, leftBotH, TRUE);
+            MoveWindow(state->hTsList,      tsX, tsTopY,                  leftW, tsListH, TRUE);
+            MoveWindow(state->hTsListF100,  tsX + leftW + splitThick, tsTopY, rightW, topH, TRUE);
+            MoveWindow(state->hTsListF1000, tsX + leftW + splitThick, tsTopY + topH + splitThick, rightW, botH, TRUE);
+        }
     }
 
     // LVS_NOSCROLL doesn't reliably clear an already-shown scrollbar after a
@@ -699,10 +702,14 @@ static void Market_UpdateOrderRiskLabel(TsState* state) {
     std::string optQtyText = "--";
     COLORREF optQtyColor = COINS_CLR_GRAY;
     {
-        if (stopDist > 0.0 && NetLiquidation > 0.0) {
-            int optQty = (int)((NetLiquidation * riskGateway / 100.0) / stopDist);
-            optQtyText = std::format("{}", optQty);
-            optQtyColor = qty > optQty ? COINS_CLR_RED : COINS_CLR_GRAY;
+        if (stopDist > 0.0 && std::isfinite(stopDist) && NetLiquidation > 0.0) {
+            double rawOptQty = (NetLiquidation * riskGateway / 100.0) / stopDist;
+            if (std::isfinite(rawOptQty)) {
+                double clamped = std::clamp(rawOptQty, -1e9, 1e9);
+                int optQty = static_cast<int>(clamped);
+                optQtyText = std::format("{}", optQty);
+                optQtyColor = qty > optQty ? COINS_CLR_RED : COINS_CLR_GRAY;
+            }
         }
     }
     bool optQtyColorChanged = state->optQtyColor != optQtyColor;
@@ -885,6 +892,11 @@ static void Market_SubmitOrderBar(HWND hMarket, TsState* st) {
     double stopPrice   = EditNum(st->hOrderStopPrice);
     double profitPrice = EditNum(st->hOrderProfitPrice);
 
+    if (!std::isfinite(price) || !std::isfinite(qty) || !std::isfinite(stopPrice) || !std::isfinite(profitPrice))
+        return;
+    if (stopPrice < 0.0 || profitPrice < 0.0)
+        return;
+
     if ((price > 0 || stopPrice > 0) && qty > 0) {
         auto fail = [&](const std::string& msg, const char* title) {
             MessageBoxA(hMarket, msg.c_str(), title, MB_ICONERROR);
@@ -985,6 +997,7 @@ static LRESULT CALLBACK Market_EditSubclassProc(
         // ESC on an editable-order row cancels just that order.
         // Shift+ESC falls through to the parent (cancel all orders for the symbol).
         if (wParam == VK_ESCAPE && row && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+            if (lockHotkeys) return 0;
             api().cancelOrder(row->orderId, true);
             PostMessage(hMarket, WM_ACTIVATE_ORDER_ROW, 0, 0);
             return 0;
@@ -1018,6 +1031,7 @@ static LRESULT CALLBACK Market_EditSubclassProc(
 
         // ── ENTER: the only place the two kinds really differ ────────────────
         if (wParam == VK_RETURN) {
+            if (lockHotkeys) return 0;
             if (row) Market_SubmitOrderRow(*row);
             else     Market_SubmitOrderBar(hMarket, st);
             return 0;
@@ -1186,9 +1200,13 @@ LRESULT CALLBACK TsSearchEditSubclass(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 }
 
 LRESULT CALLBACK TsSearchListSubclass(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
+    (void)dwRefData;
     if (msg == WM_LBUTTONUP) {
         int sel = SendMessage(hWnd, LB_GETCURSEL, 0, 0);
-        TsSearch_SelectAndLaunch(hWnd, sel);
+        if (sel != LB_ERR) {
+            TsSearch_SelectAndLaunch(hWnd, sel);
+            return 0;
+        }
     }
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(hWnd, TsSearchListSubclass, uIdSubclass);
     return DefSubclassProc(hWnd, msg, wParam, lParam);
@@ -1472,6 +1490,7 @@ static void Market_SyncOrderRows(HWND hWnd, TsState* state) {
                 layoutNeeded = true;
             existing->partialFill = partialFill;
             existing->originalQty = o.totalQty;
+            existing->trailStopPrice = o.trailStopPrice;
             existing->orderType   = o.orderType;
             existing->tif         = o.tif;
             existing->parentId    = o.parentId;
@@ -1550,8 +1569,10 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
     // memory DC/bitmap only need to be created once and reused every paint.
     if (!state->hdcHeaderMem)
         state->hdcHeaderMem.reset(CreateCompatibleDC(hdcOrig));
-    if (!state->hbmHeader)
-        state->hbmHeader.reset(CreateCompatibleBitmap(hdcOrig, rc.right, HEADER_H));
+    if (!state->hbmHeader || state->headerBmpW != rc.right) {
+        state->hbmHeader.reset(rc.right > 0 ? CreateCompatibleBitmap(hdcOrig, rc.right, HEADER_H) : NULL);
+        state->headerBmpW = rc.right;
+    }
     HDC hdcMem = state->hdcHeaderMem.get();
     if (!hdcMem || !state->hbmHeader) {
         EndPaint(hWnd, &ps);
@@ -1668,7 +1689,8 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
 
     std::string imbStr;
     COLORREF imbColor = textColor;
-    if (L1.auctionImbalance != 0.0) {
+    if (std::isfinite(L1.auctionImbalance) && L1.auctionImbalance != 0.0 &&
+        std::fabs(L1.auctionImbalance) <= static_cast<double>(LLONG_MAX / 2)) {
         imbStr = " " + formatVolume(std::llabs(static_cast<long long>(std::llround(L1.auctionImbalance))));
         imbColor = (L1.auctionImbalance > 0.0) ? COINS_CLR_GREEN : COINS_CLR_RED;
     }
@@ -1871,12 +1893,7 @@ static COLORREF L2_Mix(COLORREF a, COLORREF b, float t) {
                GetBValue(a) + (int)((GetBValue(b) - GetBValue(a)) * t));
 }
 
-struct L2PaintFrame {
-    RECT cl = {};
-    double maxSize = 0.0;
-    double avg = 0.0;
-    ULONGLONG now = 0;
-};
+using L2PaintFrame = TsState::L2PaintFrame;
 
 static L2PaintFrame Market_BeginL2Paint(const TsState* st) {
     L2PaintFrame f;
@@ -2082,7 +2099,7 @@ static void Market_OnTicks(TsState* state, std::span<const Tick> ticks) {
         }
         state->lastTimeSec = TimeToSeconds(tick.time);
         std::string timeStr = tick.time.substr(0, 5);
-        std::string priceStr = FormatFixed(tick.price, 2);
+        std::string priceStr = FormatFixed(tick.price, state->priceDec);
         std::string sizeStr = FormatFixed(tick.size, 0);
         if (tick.size >= 1.0)    { TimeSales_InsertTick(state->hTsList, "", side, priceStr, sizeStr, state->lastTimeSec); anyInserted = true; }
         if (tick.size >= 100.0)  { TimeSales_InsertTick(state->hTsListF100, timeStr, side, priceStr, sizeStr, state->lastTimeSec); anyInserted = true; }
@@ -2547,17 +2564,16 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
         }
 
         if (hdr->idFrom == ID_MARKET_L2_LIST) {
-            static L2PaintFrame s_l2Frame;
             NMLVCUSTOMDRAW* cd = (NMLVCUSTOMDRAW*)lParam;
             switch (cd->nmcd.dwDrawStage) {
                 case CDDS_PREPAINT:
-                    if (state) s_l2Frame = Market_BeginL2Paint(state);
+                    if (state) state->l2PaintFrame = Market_BeginL2Paint(state);
                     return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
                 case CDDS_ITEMPREPAINT:
-                    if (state) Market_PaintL2Row(state, cd, s_l2Frame);
+                    if (state) Market_PaintL2Row(state, cd, state->l2PaintFrame);
                     return CDRF_SKIPDEFAULT;
                 case CDDS_POSTPAINT:
-                    if (state) Market_PaintL2Pressure(state, cd->nmcd.hdc, s_l2Frame.cl);
+                    if (state) Market_PaintL2Pressure(state, cd->nmcd.hdc, state->l2PaintFrame.cl);
                     return CDRF_DODEFAULT;
             }
             break;

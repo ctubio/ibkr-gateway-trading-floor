@@ -8,7 +8,6 @@
 #include <wininet.h>
 #include <shobjidl.h>
 #include <dwmapi.h>
-#include <initguid.h>
 #include <propkey.h>
 #include <propvarutil.h>
 #include <richedit.h>
@@ -116,10 +115,10 @@ struct AlertPopupData {
     std::string title;
     std::string msg;
     std::string symbol;
-    double shares;
-    double price;
-    int conId;
-    bool isUp;
+    double shares = 0.0;
+    double price = 0.0;
+    int conId = 0;
+    bool isUp = false;
     std::string comment;
 };
 
@@ -143,19 +142,19 @@ struct AlertPopupData {
 #define COINS_BG_DARK_GREEN RGB( 34, 82, 50)
 #define COINS_BG_DARK_RED   RGB(102, 43, 43)
 
-static const char* COINS_CLASS_NAME            = "Coins";
-static const char* DIAMONDS_CLASS_NAME             = "Diamonds";
-static const char* ORDERS_CLASS_NAME               = "Orders";
-static const char* MARKET_CLASS_NAME               = "Market";
-static const char* MARKET_SEARCH_CLASS_NAME        = "Market_SearchSymbol";
-static const char* SETTINGS_CLASS_NAME             = "Settings";
-static const char* DEBUGLOG_CLASS_NAME             = "DebugLog";
-static const char* COINS_EXCHANGE_CLASS_NAME   = "Exchange";
-static const char* ALERTS_EDITOR_CLASS_NAME        = "AlertEditor";
-static const char* ALERT_NOTIFY_CLASS_NAME         = "AlertNotification";
-static const char* LOCK_CLASS_NAME                 = "Lock";
-static const char* SCREEN_FLASH_OVERLAY_CLASS_NAME = "ScreenFlashOverlay";
-static const char* NEWS_CACHE_SUBKEY               = "News";
+inline constexpr const char* COINS_CLASS_NAME                = "Coins";
+inline constexpr const char* DIAMONDS_CLASS_NAME             = "Diamonds";
+inline constexpr const char* ORDERS_CLASS_NAME               = "Orders";
+inline constexpr const char* MARKET_CLASS_NAME               = "Market";
+inline constexpr const char* MARKET_SEARCH_CLASS_NAME        = "Market_SearchSymbol";
+inline constexpr const char* SETTINGS_CLASS_NAME             = "Settings";
+inline constexpr const char* DEBUGLOG_CLASS_NAME             = "DebugLog";
+inline constexpr const char* COINS_EXCHANGE_CLASS_NAME       = "Exchange";
+inline constexpr const char* ALERTS_EDITOR_CLASS_NAME        = "AlertEditor";
+inline constexpr const char* ALERT_NOTIFY_CLASS_NAME         = "AlertNotification";
+inline constexpr const char* LOCK_CLASS_NAME                 = "Lock";
+inline constexpr const char* SCREEN_FLASH_OVERLAY_CLASS_NAME = "ScreenFlashOverlay";
+inline constexpr const char* NEWS_CACHE_SUBKEY               = "News";
 
 // EUR.USD spot FX contract on IDEALPRO.
 static constexpr int         FX_CONID       = 12087792;
@@ -173,7 +172,7 @@ class TradingAPI {
 public:
 
     // Payload passed during HWND creation
-    struct MarketInitData { std::string symbol; int conId; std::string winKey; };
+    struct MarketInitData { std::string symbol; int conId = 0; std::string winKey; };
 
     // ── Data types ────────────────────────────────────────────────────────────
 
@@ -228,7 +227,7 @@ public:
     // ── Orders ────────────────────────────────────────────────────────────────
 
     bool orderIsEditable(const std::string& status) const;
-    void cancelOrders(int coinId);
+    void cancelOrders(int conId);
     // Transmit a cancel request for the given order.
     void cancelOrder(int orderId, bool refresh);
     // Submit a new limit order

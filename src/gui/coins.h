@@ -160,12 +160,12 @@ static double Coins_SummaryNumber(const std::map<std::string, std::string>& summ
 
 static double Coins_PositionPrice(int conId) {
     const auto quote = api().quote(conId);
-    if (!quote || quote->last <= 0.0) return 0.0;
+    if (!quote || !std::isfinite(quote->last) || quote->last <= 0.0) return 0.0;
     return quote->last;
 }
 
 static double Coins_CalcNetLiquidation(const std::map<std::string, std::string>& summary, double apiValue) {
-    if (apiValue <= 0.0) return apiValue;
+    if (!std::isfinite(apiValue) || apiValue <= 0.0) return apiValue;
 
     auto& base = coinsState.netLiqBase;
     const std::string& currency = coinsState.currencyCoins;
@@ -173,7 +173,7 @@ static double Coins_CalcNetLiquidation(const std::map<std::string, std::string>&
     double rate = 1.0;
     if (currency != "USD") {
         rate = Coins_SummaryNumber(summary, "USD_ExchangeRate");
-        if (!(rate > 0.0)) {
+        if (!std::isfinite(rate) || !(rate > 0.0)) {
             if (!coinsState.missingFxRateLogged) {
                 coinsState.missingFxRateLogged = true;
                 LogDebug("Net liquidation calc: no USD_ExchangeRate in account summary, using the API value.");
@@ -252,6 +252,7 @@ bool MutexGatewayInstance() {
     // Intentionally kept open for the lifetime of the process so the mutex
     // disappears automatically on exit.
     static HANDLE s_instanceMutex = NULL;
+    (void)s_instanceMutex;
 
     HANDLE hMutex = CreateMutexA(NULL, TRUE, MUTEX_NAME);
     DWORD err = GetLastError();
@@ -493,10 +494,11 @@ static void Coins_ApplyFocusLayout(HWND hWnd, bool active) {
     style &= ~SS_TYPEMASK;
     SetWindowLongPtr(coinsState.hCoin_EUR, GWL_STYLE, style | (active ? SS_RIGHT : SS_LEFT));
 
-    RECT windowRect;
-    GetWindowRect(hWnd, &windowRect);
-    MoveWindow(hWnd, windowRect.left, windowRect.top, windowCoinsWidth,
-               active ? windowCoinsHeight : windowCoinsHeight - 60 - 38, TRUE);
+    RECT windowRect = {};
+    if (GetWindowRect(hWnd, &windowRect)) {
+        MoveWindow(hWnd, windowRect.left, windowRect.top, windowCoinsWidth,
+                   active ? windowCoinsHeight : windowCoinsHeight - 60 - 38, TRUE);
+    }
     coinsState.fullDetails = active;
 }
 
@@ -627,7 +629,8 @@ void UpdateTrayIcon(HWND hWnd) {
             tooltip = acc + " | " + coinsState.currencyCoins + " | " + (connected ? "Connected" : "Disconnected");
         }
     }
-    std::wstring wTooltip = StringToWide(tooltip);
+    std::wstring wTooltip;
+    try { wTooltip = StringToWide(tooltip); } catch (...) { wTooltip = L"Trading Floor"; }
     wcsncpy(nid.szTip, wTooltip.c_str(), _countof(nid.szTip) - 1);
     nid.szTip[_countof(nid.szTip) - 1] = L'\0'; // Note the L prefix for wide null terminator
 
@@ -877,9 +880,9 @@ static void CoinsFx_SubmitAndClose(HWND hWnd) {
 
     double amount = EditNum(hEdit);
 
-    if (amount > 2.0) {
+    if (amount > 2.0 && std::isfinite(amount)) {
         const double rate = CoinsFx_MidRate();
-        if (rate > 0.0) {
+        if (rate > 0.0 && std::isfinite(rate)) {
             double quantityEUR = isBuy ? (amount / rate) : amount;
             api().submitCurrencyOrder(isBuy ? "BUY" : "SELL", quantityEUR);
         }
@@ -895,7 +898,7 @@ struct CoinsFxState {
 // submitting, ENTER submits and closes.
 static LRESULT CALLBACK CoinsFx_KeySubclassProc(HWND hCtrl, UINT msg, WPARAM wParam, LPARAM lParam,
                                                      UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
-    if (msg == WM_CHAR) {
+    if (msg == WM_CHAR && uIdSubclass == 2) {
         if (!IsAllowedNumericEditCharacter(wParam))
             return 0;
     }
@@ -1148,6 +1151,8 @@ static std::vector<CoinsOpenMarketItem> Coins_CollectOpenMarkets() {
 
 static void Coins_OnConnectionChanged(HWND hWnd) {
     if (!api().isMarketDataConnected() || !api().isTradingConnected()) {
+        coinsState.netLiqBase = {};
+        coinsState.missingFxRateLogged = false;
         const HWND labels[] = {
             coinsState.hCoin_NetLiq, coinsState.hCoin_BigPnL, coinsState.hCoin_Pct,
             coinsState.hCoin_Realized, coinsState.hCoin_Positions, coinsState.hCoin_Unrealized,
@@ -1181,6 +1186,7 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         Shell_NotifyIconW(NIM_ADD, &nid);
         nid.uVersion = NOTIFYICON_VERSION_4;
         Shell_NotifyIconW(NIM_SETVERSION, &nid);
+        UpdateTrayIcon(hWnd);
         return 0;
     }
 
@@ -1393,7 +1399,7 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                     if (EnsureGatewayRunning(hWnd)) {
                         EnsureGatewayLoggedIn(hWnd);
                     }
-                    int port = std::filesystem::path(pathGateway).filename() == "ibgateway.exe" ? 4001 : 7496;
+                    int port = ToLowerAscii(std::filesystem::path(pathGateway).filename().string()) == "ibgateway.exe" ? 4001 : 7496;
                     api().connect(addressGateway, port , clientIdGateway, groupIdGateway);
                 } else if (!coinsState.shouldBeConnected && api().isConnected()) {
                     api().disconnect();
@@ -1528,6 +1534,7 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                     }
 
                     DestroyMenu(hMenu);
+                    if (!IsWindow(hWnd)) break;
                 }
             }
             break;
@@ -1663,6 +1670,28 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             KillTimer(hWnd, TIMER_WATCHDOG);
             KillTimer(hWnd, TIMER_WATCHDOG_DELAYED_START);
             appShuttingDown = true;
+            // Destroy sibling/child app windows first so their timers/callbacks
+            // don't hit a shut-down API instance during teardown.
+            EnumThreadWindows(GetCurrentThreadId(), [](HWND child, LPARAM coinsParam) -> BOOL {
+                HWND coinsWnd = reinterpret_cast<HWND>(coinsParam);
+                if (child != coinsWnd && IsWindow(child)) {
+                    char cls[64] = {};
+                    if (GetClassNameA(child, cls, sizeof(cls)) > 0) {
+                        if (strcmp(cls, DIAMONDS_CLASS_NAME) == 0 ||
+                            strcmp(cls, ORDERS_CLASS_NAME) == 0 ||
+                            strcmp(cls, MARKET_CLASS_NAME) == 0 ||
+                            strcmp(cls, MARKET_SEARCH_CLASS_NAME) == 0 ||
+                            strcmp(cls, SETTINGS_CLASS_NAME) == 0 ||
+                            strcmp(cls, DEBUGLOG_CLASS_NAME) == 0 ||
+                            strcmp(cls, COINS_EXCHANGE_CLASS_NAME) == 0 ||
+                            strcmp(cls, ALERTS_EDITOR_CLASS_NAME) == 0 ||
+                            strcmp(cls, ALERT_NOTIFY_CLASS_NAME) == 0) {
+                            DestroyWindow(child);
+                        }
+                    }
+                }
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(hWnd));
             api().disconnect();
             api().shutdown();
             KillGateway();

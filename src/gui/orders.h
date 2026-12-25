@@ -31,8 +31,8 @@ struct OrdersEditState {
     std::string symbol;
     std::string action;
     bool        isOvernight = false;
-    double fullStopPrice;
-    double fullProfitPrice;
+    double fullStopPrice   = 0.0;
+    double fullProfitPrice = 0.0;
 };
 static OrdersEditState s_editState;
 
@@ -132,22 +132,26 @@ static void Orders_LayoutPanel(HWND hWnd, bool showPanel) {
     HDWP hdwp = BeginDeferWindowPos(ctrlCount);
     if (!hdwp) return;
 
+    auto defer = [&](HWND ctrl, int cx, int cy, int cw, int ch) {
+        if (hdwp) hdwp = DeferWindowPos(hdwp, ctrl, NULL, cx, cy, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+
     // ListView
     if (hList) {
-        hdwp = DeferWindowPos(hdwp, hList, NULL, 0, 0, w, listH, SWP_NOZORDER | SWP_NOACTIVATE);
+        defer(hList, 0, 0, w, listH);
     }
 
     // Order type hint (left side)
     if (hOrderTypeHint) {
         int hintW = 130;
-        hdwp = DeferWindowPos(hdwp, hOrderTypeHint, NULL, 8, py + 5, hintW, 24, SWP_NOZORDER | SWP_NOACTIVATE);
+        defer(hOrderTypeHint, 8, py + 5, hintW, 24);
         ShowWindow(hOrderTypeHint, show);
     }
 
     // Price edit (right side)
     int x = rc.right - (editW * 2) + 60 - 8;
     if (hPriceEdit) {
-        hdwp = DeferWindowPos(hdwp, hPriceEdit, NULL, x, py, editW - 60, editH, SWP_NOZORDER | SWP_NOACTIVATE);
+        defer(hPriceEdit, x, py, editW - 60, editH);
         ShowWindow(hPriceEdit, show);
     }
     x += editW - 60 + 8;
@@ -156,7 +160,7 @@ static void Orders_LayoutPanel(HWND hWnd, bool showPanel) {
     bool showQty = showPanel && !s_editState.partialFill;
     int qshow = showQty ? SW_SHOW : SW_HIDE;
     if (hOrderQty) {
-        hdwp = DeferWindowPos(hdwp, hOrderQty, NULL, x, py, editW, editH, SWP_NOZORDER | SWP_NOACTIVATE);
+        defer(hOrderQty, x, py, editW, editH);
         ShowWindow(hOrderQty, qshow);
     }
 
@@ -165,9 +169,7 @@ static void Orders_LayoutPanel(HWND hWnd, bool showPanel) {
     const int hintMargin = 4;
     const int hintW = std::max(40, editW / 2 - 6);
     if (hTotalLabel) {
-        hdwp = DeferWindowPos(hdwp, hTotalLabel, NULL,
-            x + editW - hintW - hintMargin, py + editH - hintH - 2,
-            hintW, hintH, SWP_NOZORDER | SWP_NOACTIVATE);
+        defer(hTotalLabel, x + editW - hintW - hintMargin, py + editH - hintH - 2, hintW, hintH);
         ShowWindow(hTotalLabel, show);
     }
 
@@ -175,22 +177,23 @@ static void Orders_LayoutPanel(HWND hWnd, bool showPanel) {
     const int qtyHintW = 48;
     const int qtyHintH = 16;
     if (hQtyTifLabel) {
-        hdwp = DeferWindowPos(hdwp, hQtyTifLabel, NULL, x + 4, py + 2, qtyHintW, qtyHintH, SWP_NOZORDER | SWP_NOACTIVATE);
+        defer(hQtyTifLabel, x + 4, py + 2, qtyHintW, qtyHintH);
         ShowWindow(hQtyTifLabel, show);
     }
 
     // Order type hint (bottom-left of Qty edit)
     if (hQtyTypeLabel) {
-        hdwp = DeferWindowPos(hdwp, hQtyTypeLabel, NULL, x + 4, py + editH - qtyHintH - 2, qtyHintW, qtyHintH, SWP_NOZORDER | SWP_NOACTIVATE);
+        defer(hQtyTypeLabel, x + 4, py + editH - qtyHintH - 2, qtyHintW, qtyHintH);
         ShowWindow(hQtyTypeLabel, show);
     }
 
-    EndDeferWindowPos(hdwp);
+    if (hdwp) EndDeferWindowPos(hdwp);
 
-    CenterEditText(hPriceEdit);
-    CenterEditText(hOrderQty);
-
-    if (show) UpdatePriceLabel(hWnd);
+    if (showPanel) {
+        CenterEditText(hPriceEdit);
+        if (showQty) CenterEditText(hOrderQty);
+        UpdatePriceLabel(hWnd);
+    }
 }
 
 static void SetOrdersTitle(HWND hWnd, const std::vector<TradingAPI::OrderInfo>& orders) {
@@ -212,15 +215,28 @@ static void Orders_HideInlinePanel(HWND hWnd) {
     InvalidateRect(GetDlgItem(hWnd, ID_ORDERS_LIST), NULL, TRUE);
 }
 
+static int Orders_FindRowByOrderId(HWND hList, int targetOrderId) {
+    if (!hList) return -1;
+    const int count = ListView_GetItemCount(hList);
+    for (int i = 0; i < count; ++i) {
+        LVITEMA lvi = {};
+        lvi.mask  = LVIF_PARAM;
+        lvi.iItem = i;
+        if (ListView_GetItem(hList, &lvi) && static_cast<int>(lvi.lParam) == targetOrderId)
+            return i;
+    }
+    return -1;
+}
+
 static void Orders_CancelInlineEdit(HWND hWnd) {
-    if (!s_editState.panelVisible || s_editState.orderId == 0)
+    if (lockHotkeys || !s_editState.panelVisible || s_editState.orderId <= 0)
         return;
 
     // Unsent placeholders never reached TWS, so there is no order to cancel.
     HWND hList = GetDlgItem(hWnd, ID_ORDERS_LIST);
     if (s_editState.isUnsent) {
-        int sel = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
-        if (sel >= 0) ListView_DeleteItem(hList, sel);
+        int row = Orders_FindRowByOrderId(hList, s_editState.orderId);
+        if (row >= 0) ListView_DeleteItem(hList, row);
 
         unsentOrders.erase(s_editState.orderId);
         SetOrdersTitle(hWnd, orderSort(*api().orders()));
@@ -299,7 +315,7 @@ static void Orders_Repopulate(HWND hWnd) {
 
     // If the order currently shown in the inline panel is no longer editable
     // (e.g. it just got filled/cancelled), hide the panel. Otherwise leave it as is.
-    if (s_editState.panelVisible && s_editState.orderId != 0 && !s_editState.isUnsent) {
+    if (s_editState.panelVisible && s_editState.orderId > 0 && !s_editState.isUnsent) {
         bool stillEditable = false;
         for (const auto& o : orders) {
             if (o.orderId == s_editState.orderId) {
@@ -372,11 +388,14 @@ static void Orders_MoveSelection(HWND hWnd, int dir) {
 // else (plain arrows, Home/End, mouse, etc.) is passed straight through.
 static LRESULT CALLBACK OrdersList_SubclassProc(HWND hWnd, UINT message, WPARAM wParam,
                                                  LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
+    (void)dwRefData;
     if (message == WM_KEYDOWN && (wParam == VK_UP || wParam == VK_DOWN) &&
         (GetKeyState(VK_CONTROL) & 0x8000)) {
         Orders_MoveSelection(GetParent(hWnd), (wParam == VK_UP) ? -1 : 1);
         return 0;
     }
+    if (message == WM_NCDESTROY)
+        RemoveWindowSubclass(hWnd, OrdersList_SubclassProc, uIdSubclass);
     return DefSubclassProc(hWnd, message, wParam, lParam);
 }
 
@@ -398,7 +417,8 @@ static LRESULT CALLBACK EditField_SubclassProc(HWND hWnd, UINT message, WPARAM w
             return 0;
         }
         if (wParam == VK_RETURN) {
-            if (s_editState.panelVisible && s_editState.orderId != 0) {
+            if (lockHotkeys) return 0;
+            if (s_editState.panelVisible && s_editState.orderId > 0) {
                 HWND hParent = GetParent(hWnd);
                 HWND hPriceEdit = GetDlgItem(hParent, ID_ORDERS_PRICE_EDIT);
                 HWND hOrderQty  = GetDlgItem(hParent, ID_ORDERS_QTY_EDIT);
@@ -407,9 +427,8 @@ static LRESULT CALLBACK EditField_SubclassProc(HWND hWnd, UINT message, WPARAM w
                 if (!s_editState.partialFill && hOrderQty) {
                     qty = std::abs(EditNum(hOrderQty));
                 }
-                if (qty > 0) {
+                if (std::isfinite(price) && std::isfinite(qty) && qty > 0) {
                     if (s_editState.isUnsent) {
-                        // Placeholder was never transmitted, place it for real now.
                         bool stopValid = s_editState.fullStopPrice <= 0.0 || price <= 0.0 ||
                             (s_editState.action == "BUY"  ? s_editState.fullStopPrice < price
                                                         : s_editState.fullStopPrice > price);
@@ -419,11 +438,9 @@ static LRESULT CALLBACK EditField_SubclassProc(HWND hWnd, UINT message, WPARAM w
                                                         : s_editState.fullProfitPrice < price);
 
                         if (!stopValid || !profitValid || qty > 10) {
-                            // bail out / show error instead of submitting
                             return 0;
                         }
 
-                        // defensive: distances should never be negative once validated above
                         double stopPrice   = std::max(0.0, s_editState.fullStopPrice);
                         double profitPrice = std::max(0.0, s_editState.fullProfitPrice);
                         if ((price > 0 || stopPrice > 0) && qty > 0 && qty <= 10) {
@@ -432,12 +449,12 @@ static LRESULT CALLBACK EditField_SubclassProc(HWND hWnd, UINT message, WPARAM w
                             api().submitOrder(s_editState.conId, s_editState.symbol, s_editState.action, s_editState.isOvernight, qty, price, stopPrice, price, profitPrice);
                         }
                         HWND hList = GetDlgItem(hParent, ID_ORDERS_LIST);
-                        int sel = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
-                        if (sel >= 0) ListView_DeleteItem(hList, sel);
+                        int row = Orders_FindRowByOrderId(hList, s_editState.orderId);
+                        if (row >= 0) ListView_DeleteItem(hList, row);
                         unsentOrders.erase(s_editState.orderId);
                         Orders_HideInlinePanel(hParent);
                         SetOrdersTitle(hParent, orderSort(*api().orders()));
-                    } else {
+                    } else if (price > 0.0) {
                         api().modifyOrder(s_editState.orderId, price, qty);
                     }
                 }
@@ -493,6 +510,11 @@ static LRESULT CALLBACK EditField_SubclassProc(HWND hWnd, UINT message, WPARAM w
     // we don't force a repaint on every hover pixel (mirrors market.h).
     if (message == WM_MOUSEMOVE && !(wParam & MK_LBUTTON))
         return DefSubclassProc(hWnd, message, wParam, lParam);
+
+    if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(hWnd, EditField_SubclassProc, uIdSubclass);
+        return DefSubclassProc(hWnd, message, wParam, lParam);
+    }
 
     LRESULT res = DefSubclassProc(hWnd, message, wParam, lParam);
 
@@ -586,9 +608,9 @@ void Orders_AddUnsent(HWND hWnd, const TradingAPI::OrderInfo& info) {
         std::string fullTypeStr;
         if (info.fullStopPrice > 0 || info.fullProfitPrice > 0)
             fullTypeStr = std::format("{} | {} ", FormatFixed(info.fullStopPrice, PriceDecimals(info.conId)), FormatFixed(info.fullProfitPrice, PriceDecimals(info.conId)));
-        fullTypeStr += /*info.tif + " " + info.orderType + " " + */info.status;
+        fullTypeStr += info.status;
         ListView_SetItemText(hList, idx, OCOL_STATUS, (LPSTR)fullTypeStr.c_str());
-        Orders_Repopulate(hWnd);
+        SetOrdersTitle(hWnd, orderSort(*api().orders()));
     }
 }
 
@@ -598,6 +620,9 @@ static void Orders_OnConnectionChanged(HWND hWnd) {
     if (api().isMarketDataConnected() && api().isTradingConnected()) {
         Orders_Repopulate(hWnd);
     } else {
+        unsentOrders.clear();
+        if (s_editState.panelVisible)
+            Orders_HideInlinePanel(hWnd);
         HWND hList = GetDlgItem(hWnd, ID_ORDERS_LIST);
         if (hList) {
             ListView_DeleteAllItems(hList);
@@ -803,19 +828,12 @@ LRESULT CALLBACK WndProcOrders(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
 
                     case CDDS_ITEMPREPAINT:
                         cd->nmcd.uItemState &= ~CDIS_SELECTED;
-                        if (darkMode) {
-                            cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
-                            cd->clrText   = ThemeText();
-                        } else {
-                            cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
-                            cd->clrText   = ThemeText();
-                        }
+                        cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
+                        cd->clrText   = ThemeText();
                         // Highlight the row of the order currently open in the inline edit panel.
-                        // lItemlParam is the LVITEM.lParam set in Orders_Repopulate (the orderId).
-                        if (s_editState.panelVisible && s_editState.orderId != 0 &&
+                        if (s_editState.panelVisible && s_editState.orderId > 0 &&
                             (int)cd->nmcd.lItemlParam == s_editState.orderId) {
                             cd->clrTextBk = darkMode ? RGB(40, 50, 75) : RGB(255, 244, 190);
-                            return CDRF_NOTIFYSUBITEMDRAW;
                         }
                         return CDRF_NOTIFYSUBITEMDRAW;
 
@@ -835,15 +853,13 @@ LRESULT CALLBACK WndProcOrders(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
                             if (len >= 3 && strcmp(buf + len - 3, "BUY") == 0)       orderType = "BUY";
                             else if (len >= 4 && strcmp(buf + len - 4, "SELL") == 0) orderType = "SELL";
                             cd->clrText = Orders_StatusColor(orderType, statusStr, darkMode);
-                            bool isEditRow = s_editState.panelVisible && s_editState.orderId != 0 &&
+                            bool isEditRow = s_editState.panelVisible && s_editState.orderId > 0 &&
                                              (int)cd->nmcd.lItemlParam == s_editState.orderId;
                             if (isEditRow)
                                 cd->clrTextBk = darkMode ? RGB(40, 50, 75) : RGB(255, 244, 190);
                             else if (darkMode)
                                 cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
-                            if (cd->iSubItem == OCOL_STATUS) {
-                                SelectObject(cd->nmcd.hdc, hFont11pt.get());
-                            }
+                            SelectObject(cd->nmcd.hdc, cd->iSubItem == OCOL_STATUS ? hFont11pt.get() : hFont14pt.get());
                             return CDRF_NEWFONT;
                         }
                         return CDRF_DODEFAULT;
@@ -900,6 +916,7 @@ LRESULT CALLBACK WndProcOrders(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
         case WM_DESTROY:
             s_editState.connectionToken.reset();
             s_editState.ordersToken.reset();
+            unsentOrders.clear();
             if (s_editState.panelVisible)
                 Orders_HideInlinePanel(hWnd);
             break;

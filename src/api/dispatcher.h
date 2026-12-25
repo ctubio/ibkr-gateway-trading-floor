@@ -10,6 +10,7 @@ public:
     }
 
     bool init(HINSTANCE hInstance) {
+        std::lock_guard<std::mutex> initLock(initMutex_);
         {
             std::lock_guard<std::mutex> lock(m_);
             if (hwnd_) return true;
@@ -21,14 +22,18 @@ public:
         windowClass.hInstance = hInstance;
         windowClass.lpszClassName = windowClassName_;
 
-        if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        bool registeredHere = false;
+        if (RegisterClassExW(&windowClass)) {
+            registeredHere = true;
+        } else if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
             return false;
+        }
 
         HWND hwnd = CreateWindowExW(
             0, windowClassName_, L"", 0,
             0, 0, 0, 0, HWND_MESSAGE, nullptr, hInstance, this);
         if (!hwnd) {
-            UnregisterClassW(windowClassName_, hInstance);
+            if (registeredHere) UnregisterClassW(windowClassName_, hInstance);
             return false;
         }
 
@@ -39,6 +44,14 @@ public:
             acceptingPosts_ = true;
         }
         return true;
+    }
+
+    static void invokeOnDropSafe(std::function<void()>& onDrop) {
+        if (!onDrop) return;
+        try {
+            onDrop();
+        } catch (...) {
+        }
     }
 
     void shutdown() {
@@ -55,7 +68,7 @@ public:
             dropped.swap(q_);
         }
         for (auto& task : dropped)
-            if (task.onDrop) task.onDrop();
+            invokeOnDropSafe(task.onDrop);
 
         {
             std::unique_lock<std::mutex> lock(m_);
@@ -84,9 +97,14 @@ public:
             }
         }
         if (rejected) {
-            if (onDrop) onDrop();
+            invokeOnDropSafe(onDrop);
             return false;
         }
+
+        struct PostGuard {
+            UiDispatcher& self;
+            ~PostGuard() { self.finishPost(); }
+        } guard{*this};
 
         if (!wakePending_.exchange(true, std::memory_order_acq_rel)) {
             if (!PostMessageW(hwnd, WM_UI_DISPATCH, 0, 0)) {
@@ -97,13 +115,11 @@ public:
                     dropped.swap(q_);
                 }
                 for (auto& task : dropped)
-                    if (task.onDrop) task.onDrop();
-                finishPost();
+                    invokeOnDropSafe(task.onDrop);
                 return false;
             }
         }
 
-        finishPost();
         return true;
     }
 
@@ -120,6 +136,7 @@ private:
         }
     }
 
+    std::mutex initMutex_;
     std::mutex m_;
     std::deque<PostedTask> q_;
     std::atomic<bool> wakePending_{false};
@@ -176,13 +193,23 @@ private:
         }
 
         bool hasItems;
+        HWND hwnd;
         {
             std::lock_guard<std::mutex> lock(m_);
             hasItems = !q_.empty();
+            hwnd = hwnd_;
         }
-        if (hasItems && !wakePending_.exchange(true, std::memory_order_acq_rel)) {
-            if (!PostMessageW(hwnd_, WM_UI_DISPATCH, 0, 0))
+        if (hasItems && hwnd && !wakePending_.exchange(true, std::memory_order_acq_rel)) {
+            if (!PostMessageW(hwnd, WM_UI_DISPATCH, 0, 0)) {
                 wakePending_.store(false, std::memory_order_release);
+                std::deque<PostedTask> dropped;
+                {
+                    std::lock_guard<std::mutex> lock(m_);
+                    dropped.swap(q_);
+                }
+                for (auto& task : dropped)
+                    invokeOnDropSafe(task.onDrop);
+            }
         }
     }
 };
