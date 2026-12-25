@@ -81,11 +81,13 @@ struct CoinsState {
         std::unordered_map<int, Item> items;
     } netLiqBase;
     bool netLiqRefreshPending = false;
+    bool missingFxRateLogged = false;
 
     // Window state
     bool fullDetails = true;
     bool shouldBeConnected = true;
     std::string currencyCoins = "--";
+    std::string lastPhase;
     ITaskbarList3* taskbar = nullptr;
     bool taskbarComInitialized = false;
     TBPFLAG taskbarLastState = TBPF_NOPROGRESS;
@@ -172,9 +174,8 @@ static double Coins_CalcNetLiquidation(const std::map<std::string, std::string>&
     if (currency != "USD") {
         rate = Coins_SummaryNumber(summary, "USD_ExchangeRate");
         if (!(rate > 0.0)) {
-            static bool logged = false;
-            if (!logged) {
-                logged = true;
+            if (!coinsState.missingFxRateLogged) {
+                coinsState.missingFxRateLogged = true;
                 LogDebug("Net liquidation calc: no USD_ExchangeRate in account summary, using the API value.");
             }
             return apiValue;
@@ -182,16 +183,6 @@ static double Coins_CalcNetLiquidation(const std::map<std::string, std::string>&
     }
 
     if (!base.valid || base.apiValue != apiValue || base.currency != currency) {
-        if (base.valid && base.currency == currency) {
-            double delta = base.accum;
-            for (const auto& [conId, item] : base.items) {
-                const double live = Coins_PositionPrice(conId);
-                const double px = live > 0.0 ? live : item.lastPrice;
-                if (px > 0.0) delta += item.shares * (px - item.price);
-            }
-            const double predicted = base.apiValue + delta * rate;
-            // LogDebug(std::format("NetLiq calc check: predicted {:.2f} vs API {:.2f} (err {:+.2f})", predicted, apiValue, predicted - apiValue));
-        }
         base = CoinsState::NetLiqBaseline{};
         base.valid = true;
         base.apiValue = apiValue;
@@ -228,9 +219,7 @@ static double Coins_CalcNetLiquidation(const std::map<std::string, std::string>&
 
     double delta = base.accum;
     for (const auto& [conId, item] : base.items) {
-        const double live = Coins_PositionPrice(conId);
-        const double px = live > 0.0 ? live : item.lastPrice;
-        if (px > 0.0) delta += item.shares * (px - item.price);
+        if (item.lastPrice > 0.0) delta += item.shares * (item.lastPrice - item.price);
     }
     return apiValue + delta * rate;
 }
@@ -260,6 +249,9 @@ static void Coins_UpdateTaskbarOrders(HWND hWnd, int openOrdersCount) {
 // elevated and we don't), in which case the caller must exit immediately.
 bool MutexGatewayInstance() {
     static const char* MUTEX_NAME = "Local\\TWSAPIClientTradingFloorMutex_17072025";
+    // Intentionally kept open for the lifetime of the process so the mutex
+    // disappears automatically on exit.
+    static HANDLE s_instanceMutex = NULL;
 
     HANDLE hMutex = CreateMutexA(NULL, TRUE, MUTEX_NAME);
     DWORD err = GetLastError();
@@ -277,19 +269,21 @@ bool MutexGatewayInstance() {
     if (err == ERROR_ALREADY_EXISTS) {
         HWND existingWnd = FindWindowA(COINS_CLASS_NAME, NULL);
         if (existingWnd) {
-            DWORD processId;
+            DWORD processId = 0;
             GetWindowThreadProcessId(existingWnd, &processId);
 
             PostMessage(existingWnd, WM_COMMAND, ID_M_EXIT_SOFT, 0);
 
-            HANDLE hProcess = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, processId);
-            if (hProcess) {
-                DWORD waitResult = WaitForSingleObject(hProcess, 7000);
+            if (processId != 0) {
+                HANDLE hProcess = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, processId);
+                if (hProcess) {
+                    DWORD waitResult = WaitForSingleObject(hProcess, 7000);
 
-                if (waitResult == WAIT_TIMEOUT) {
-                    TerminateProcess(hProcess, 0);
+                    if (waitResult == WAIT_TIMEOUT) {
+                        TerminateProcess(hProcess, 0);
+                    }
+                    CloseHandle(hProcess);
                 }
-                CloseHandle(hProcess);
             }
         }
 
@@ -309,19 +303,18 @@ bool MutexGatewayInstance() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1021));
     }
 
-    // Intentionally keep the handle open for the lifetime of the process;
-    // the mutex disappears automatically when we exit.
-    (void)hMutex;
+    s_instanceMutex = hMutex;
     return true;
 }
 
-static int Coins_GetTextWidth(HWND hWnd, HFONT hFont, const char* text) {
-    if (!hWnd || !text) return 0;
+static int Coins_GetTextWidth(HWND hWnd, HFONT hFont, const std::string& text) {
+    if (!hWnd || text.empty()) return 0;
     HDC hdc = GetDC(hWnd);
-    HFONT hOld = (HFONT)SelectObject(hdc, hFont);
+    if (!hdc) return 0;
+    HGDIOBJ hOld = hFont ? SelectObject(hdc, hFont) : nullptr;
     SIZE sz = { 0, 0 };
-    GetTextExtentPoint32A(hdc, text, (int)strlen(text), &sz);
-    SelectObject(hdc, hOld);
+    GetTextExtentPoint32A(hdc, text.data(), static_cast<int>(text.size()), &sz);
+    if (hOld && hOld != HGDI_ERROR) SelectObject(hdc, hOld);
     ReleaseDC(hWnd, hdc);
     return sz.cx;
 }
@@ -422,9 +415,8 @@ static void UpdateMarketClock(HWND hWnd) {
     }
 
     // Phase text: only touch the window when it actually changed
-    static std::string s_lastPhase;
-    if (phase != s_lastPhase) {
-        s_lastPhase = phase;
+    if (phase != coinsState.lastPhase) {
+        coinsState.lastPhase = phase;
         SetWindowTextA(hWnd, phase.c_str());
     }
 
@@ -450,9 +442,7 @@ static void UpdateMarketClock(HWND hWnd) {
     long long mins_left = (secs_left + 59) / 60;
     std::string time_left_str = std::format("{:02}:{:02}", mins_left / 60, mins_left % 60);
 
-    if (SetWindowTextAIfChanged(coinsState.hCoin_Clock, time_left_str)) {
-        // SetWindowTextAIfChanged already invalidates
-    }
+    SetWindowTextAIfChanged(coinsState.hCoin_Clock, time_left_str);
 }
 
 static void Coins_ApplyFocusLayout(HWND hWnd, bool active) {
@@ -474,26 +464,30 @@ static void Coins_ApplyFocusLayout(HWND hWnd, bool active) {
     HDWP hdwp = BeginDeferWindowPos((int)std::size(controls));
     if (!hdwp) return;
 
+    const UINT swpFlags = SWP_NOZORDER | SWP_NOACTIVATE;
+    auto defer = [&](HWND ctrl, int x, int y, int w, int h) {
+        if (hdwp) hdwp = DeferWindowPos(hdwp, ctrl, NULL, x, y, w, h, swpFlags);
+    };
     if (active) {
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoinBox2, NULL, m, y2, boxW, box2H, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hLblBP, NULL, m + 12, y2 + 80, 100, 18, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoin_BuyingPower, NULL, m + 105, y2 + 80, boxW - 117, 18, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hLblMM, NULL, m + 12, y2 + 100, 85, 18, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoin_MaintMargin, NULL, m + 97, y2 + 100, boxW - 109, 18, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoinBox3, NULL, m, y3, boxW, box3H, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoin_EUR, NULL, m + 50, y3 + 20, boxW - 62, 18, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoin_USD, NULL, m + 50, y3 + 40, boxW - 62, 18, SWP_NOZORDER | SWP_NOACTIVATE);
+        defer(coinsState.hCoinBox2,         m,       y2,       boxW,       box2H);
+        defer(coinsState.hLblBP,            m + 12,  y2 + 80,  100,        18);
+        defer(coinsState.hCoin_BuyingPower, m + 105, y2 + 80,  boxW - 117, 18);
+        defer(coinsState.hLblMM,            m + 12,  y2 + 100, 85,         18);
+        defer(coinsState.hCoin_MaintMargin, m + 97,  y2 + 100, boxW - 109, 18);
+        defer(coinsState.hCoinBox3,         m,       y3,       boxW,       box3H);
+        defer(coinsState.hCoin_EUR,         m + 50,  y3 + 20,  boxW - 62,  18);
+        defer(coinsState.hCoin_USD,         m + 50,  y3 + 40,  boxW - 62,  18);
     } else {
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoinBox2, NULL, m, y2, boxW, box2H - 40, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hLblBP, NULL, m + 12, y2 + 40, 100, 18, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoin_BuyingPower, NULL, m + 105, y2 + 40, boxW - 117, 18, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hLblMM, NULL, m + 12, y2 + 60, 85, 18, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoin_MaintMargin, NULL, m + 97, y2 + 60, boxW - 109, 18, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoinBox3, NULL, m, y3 - 40, boxW, box3H - 20, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoin_EUR, NULL, m + 12, y3 - 20, 100, 18, SWP_NOZORDER | SWP_NOACTIVATE);
-        hdwp = DeferWindowPos(hdwp, coinsState.hCoin_USD, NULL, m + 112, y3 - 20, boxW - 124, 18, SWP_NOZORDER | SWP_NOACTIVATE);
+        defer(coinsState.hCoinBox2,         m,       y2,       boxW,       box2H - 40);
+        defer(coinsState.hLblBP,            m + 12,  y2 + 40,  100,        18);
+        defer(coinsState.hCoin_BuyingPower, m + 105, y2 + 40,  boxW - 117, 18);
+        defer(coinsState.hLblMM,            m + 12,  y2 + 60,  85,         18);
+        defer(coinsState.hCoin_MaintMargin, m + 97,  y2 + 60,  boxW - 109, 18);
+        defer(coinsState.hCoinBox3,         m,       y3 - 40,  boxW,       box3H - 20);
+        defer(coinsState.hCoin_EUR,         m + 12,  y3 - 20,  100,        18);
+        defer(coinsState.hCoin_USD,         m + 112, y3 - 20,  boxW - 124, 18);
     }
-    EndDeferWindowPos(hdwp);
+    if (hdwp) EndDeferWindowPos(hdwp);
 
     LONG_PTR style = GetWindowLongPtr(coinsState.hCoin_EUR, GWL_STYLE);
     style &= ~SS_TYPEMASK;
@@ -531,25 +525,24 @@ static void Coins_SpeakDailyPnL() {
     if (!text.empty() && text.front() == '+') {
         text.erase(0, 1);
     }
-    text.erase(std::remove(text.begin(), text.end(), ','), text.end());
+    std::erase(text, ',');
     SharedTts().Speak(text);
 }
 
 static void Coins_ToggleTTS(HWND hWnd) {
     coinsState.coinsTtsOn = !coinsState.coinsTtsOn;
 
-    // Persist state to registry
-    RegSetDword(COINS_CLASS_NAME, "Speaker", coinsState.coinsTtsOn ? 1 : 0);
-
     if (coinsState.coinsTtsOn) {
         if (!SharedTts().Acquire()) {
             coinsState.coinsTtsOn = false;
             return;
         }
+        RegSetDword(COINS_CLASS_NAME, "Speaker", 1);
         coinsState.speakerColor = darkMode ? COINS_CLR_WHITE : COINS_CLR_BLACK;   // bright = active
         SetTimer(hWnd, TIMER_COINS_SPEAKER, 21000, NULL);
         Coins_SpeakDailyPnL();                          // speak immediately
     } else {
+        RegSetDword(COINS_CLASS_NAME, "Speaker", 0);
         KillTimer(hWnd, TIMER_COINS_SPEAKER);
         SharedTts().Release();                          // stop + tear down if we were the last one
         coinsState.speakerColor = COINS_CLR_GRAY;    // dim = inactive
@@ -566,6 +559,11 @@ struct IconUpdateContext {
     const std::unordered_map<std::string, HICON>& offlineIcons;
 };
 
+static HICON Coins_FindIcon(const std::unordered_map<std::string, HICON>& icons, const std::string& key) {
+    auto it = icons.find(key);
+    return it != icons.end() ? it->second : NULL;
+}
+
 BOOL CALLBACK IconsEnumWindowsProc(HWND hwnd, LPARAM lParam) {
     DWORD pid;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -573,7 +571,7 @@ BOOL CALLBACK IconsEnumWindowsProc(HWND hwnd, LPARAM lParam) {
 
     IconUpdateContext* ctx = (IconUpdateContext*)lParam;
 
-    char className[256];
+    char className[256] = {};
     if (GetClassNameA(hwnd, className, sizeof(className)) > 0) {
         std::string key = className;
 
@@ -594,8 +592,8 @@ BOOL CALLBACK IconsEnumWindowsProc(HWND hwnd, LPARAM lParam) {
 }
 
 void BindTrayIcon(HWND hWnd) {
-    char classNameA[256];
-    GetClassNameA(hWnd, classNameA, sizeof(classNameA));
+    char classNameA[256] = {};
+    int classNameLen = GetClassNameA(hWnd, classNameA, sizeof(classNameA));
 
     ZeroMemory(&nid, sizeof(NOTIFYICONDATAW));
 
@@ -604,8 +602,8 @@ void BindTrayIcon(HWND hWnd) {
     nid.uID = 1;
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     nid.uCallbackMessage = WM_TRAYICON;
-    
-    nid.hIcon = offlineIcons[std::string(classNameA)]; 
+
+    nid.hIcon = Coins_FindIcon(offlineIcons, classNameLen > 0 ? std::string(classNameA, classNameLen) : std::string());
 
     wcscpy_s(nid.szTip, sizeof(nid.szTip) / sizeof(wchar_t), L"Offline");
 
@@ -634,7 +632,7 @@ void UpdateTrayIcon(HWND hWnd) {
     nid.szTip[_countof(nid.szTip) - 1] = L'\0'; // Note the L prefix for wide null terminator
 
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
-    nid.hIcon  = connected ? onlineIcons[std::string(COINS_CLASS_NAME)] : offlineIcons[std::string(COINS_CLASS_NAME)];
+    nid.hIcon  = Coins_FindIcon(connected ? onlineIcons : offlineIcons, std::string(COINS_CLASS_NAME));
 
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 
@@ -658,18 +656,13 @@ void Coins_UpdateLabels(HWND hWnd) {
 
     std::string prevCurrency = coinsState.currencyCoins;
     coinsState.currencyCoins = "--";
-    auto tryParse = [&](const std::string& k) -> double {
-        auto it = summary.find(k);
-        if (it == summary.end()) return 0.0;
-        try { return std::stod(it->second); } catch (...) { return 0.0; }
-    };
     bool haveApiNetLiq = false;
     if (summary.count("EUR_NetLiquidation")) {
-        coinsState.currencyCoins = "EUR"; NetLiquidation = tryParse("EUR_NetLiquidation"); haveApiNetLiq = true;
+        coinsState.currencyCoins = "EUR"; NetLiquidation = Coins_SummaryNumber(summary, "EUR_NetLiquidation"); haveApiNetLiq = true;
     } else if (summary.count("USD_NetLiquidation")) {
-        coinsState.currencyCoins = "USD"; NetLiquidation = tryParse("USD_NetLiquidation"); haveApiNetLiq = true;
+        coinsState.currencyCoins = "USD"; NetLiquidation = Coins_SummaryNumber(summary, "USD_NetLiquidation"); haveApiNetLiq = true;
     } else if (summary.count("NetLiquidation")) {
-        NetLiquidation = tryParse("NetLiquidation"); haveApiNetLiq = true;
+        NetLiquidation = Coins_SummaryNumber(summary, "NetLiquidation"); haveApiNetLiq = true;
         for (auto const& [k, v] : summary)
             if (k.find("_NetLiquidation") != std::string::npos)
                 { coinsState.currencyCoins = k.substr(0, k.find('_')); break; }
@@ -685,7 +678,7 @@ void Coins_UpdateLabels(HWND hWnd) {
     if (coinsState.hCoin_NetLiq) {
         std::string formattedNum = FormatWithCommas(NetLiquidation, coinsState.fullDetails);
         if (SetWindowTextAIfChanged(coinsState.hCoin_NetLiq, formattedNum)) {
-            int w2 = Coins_GetTextWidth(hWnd, hFont14ptbold.get(), formattedNum.c_str());
+            int w2 = Coins_GetTextWidth(hWnd, hFont14ptbold.get(), formattedNum);
             if (valueLabelMoves)
                 valueLabelMoves = DeferWindowPos(valueLabelMoves, coinsState.hCoin_NetLiq, NULL, m + 10 + 48, y1 - 3, w2 + 4, 20, SWP_NOZORDER | SWP_NOACTIVATE);
         }
@@ -694,7 +687,7 @@ void Coins_UpdateLabels(HWND hWnd) {
     if (coinsState.hCoin_Orders) {
         std::string formattedNum = std::to_string(openOrdersCount);
         if (SetWindowTextAIfChanged(coinsState.hCoin_Orders, formattedNum)) {
-            int w2 = Coins_GetTextWidth(hWnd, hFont11ptbold.get(), formattedNum.c_str());
+            int w2 = Coins_GetTextWidth(hWnd, hFont11ptbold.get(), formattedNum);
             if (valueLabelMoves)
                 valueLabelMoves = DeferWindowPos(valueLabelMoves, coinsState.hCoin_Orders, NULL, m + boxW - 30, y2, w2 + 4, 20, SWP_NOZORDER | SWP_NOACTIVATE);
             coinsState.orderColor = openOrdersCount ? COINS_CLR_YELLOW : COINS_CLR_GRAY;
@@ -718,10 +711,10 @@ void Coins_UpdateLabels(HWND hWnd) {
     }
 
     if (coinsState.hCoin_Positions) {
-        double grossPos = tryParse("GrossPositionValue");
+        double grossPos = Coins_SummaryNumber(summary, "GrossPositionValue");
         std::string formattedNum = FormatWithCommas(grossPos, coinsState.fullDetails);
         if (SetWindowTextAIfChanged(coinsState.hCoin_Positions, formattedNum)) {
-            int w2 = Coins_GetTextWidth(hWnd, hFont14ptbold.get(), formattedNum.c_str());
+            int w2 = Coins_GetTextWidth(hWnd, hFont14ptbold.get(), formattedNum);
             if (valueLabelMoves)
                 valueLabelMoves = DeferWindowPos(valueLabelMoves, coinsState.hCoin_Positions, NULL, m + 10 + 70, y2 - 3, w2 + 4, 20, SWP_NOZORDER | SWP_NOACTIVATE);
         }
@@ -731,44 +724,44 @@ void Coins_UpdateLabels(HWND hWnd) {
         SetSigned(coinsState.hCoin_Unrealized, unrealized, coinsState.unrealizedColor, formattedNum);
     }
     if (coinsState.hCoin_Dividends) {
-        double div = tryParse("AccruedDividend");
+        double div = Coins_SummaryNumber(summary, "AccruedDividend");
         std::string formattedNum = FormatWithCommas(div);
         if (SetWindowTextAIfChanged(coinsState.hCoin_Dividends, formattedNum)) {
             coinsState.dividendsColor = COINS_CLR_PURPLE;
         }
     }
     if (coinsState.hCoin_Accruals) {
-        double acc = tryParse("AccruedCash");
+        double acc = Coins_SummaryNumber(summary, "AccruedCash");
         SetSigned(coinsState.hCoin_Accruals, acc, coinsState.accrualsColor);
     }
     if (coinsState.hCoin_BuyingPower) {
-        double bp = tryParse("BuyingPower");
+        double bp = Coins_SummaryNumber(summary, "BuyingPower");
         std::string formattedNum = FormatWithCommas(bp, coinsState.fullDetails);
         SetWindowTextAIfChanged(coinsState.hCoin_BuyingPower, formattedNum);
     }
     if (coinsState.hCoin_MaintMargin) {
-        double mm = tryParse("MaintMarginReq");
+        double mm = Coins_SummaryNumber(summary, "MaintMarginReq");
         std::string formattedNum = FormatWithCommas(mm, coinsState.fullDetails);
         SetWindowTextAIfChanged(coinsState.hCoin_MaintMargin, formattedNum);
     }
 
     if (coinsState.hCoin_Cash) {
-        double cash = tryParse("BASE_CashBalance");
+        double cash = Coins_SummaryNumber(summary, "BASE_CashBalance");
         std::string formattedNum = FormatWithCommas(cash, coinsState.fullDetails) + " " + coinsState.currencyCoins;
         if (SetSigned(coinsState.hCoin_Cash, cash, coinsState.cashColor, formattedNum)) {
-            int w2 = Coins_GetTextWidth(hWnd, hFont14ptbold.get(), formattedNum.c_str());
+            int w2 = Coins_GetTextWidth(hWnd, hFont14ptbold.get(), formattedNum);
             if (valueLabelMoves)
                 valueLabelMoves = DeferWindowPos(valueLabelMoves, coinsState.hCoin_Cash, NULL, m + 10 + 45, y3 - 3, w2 + 4, 20, SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
     if (coinsState.hCoin_EUR) {
-        double eur = tryParse("EUR_CashBalance");
+        double eur = Coins_SummaryNumber(summary, "EUR_CashBalance");
         std::wstring formattedNum = StringToWide(FormatWithCommas(eur, coinsState.fullDetails));
         if (!coinsState.fullDetails) formattedNum += L" \u20AC";
         SetSigned(coinsState.hCoin_EUR, eur, coinsState.eurColor, formattedNum);
     }
     if (coinsState.hCoin_USD) {
-        double usd = tryParse("USD_CashBalance");
+        double usd = Coins_SummaryNumber(summary, "USD_CashBalance");
         std::string formattedNum = FormatWithCommas(usd, coinsState.fullDetails);
         if (!coinsState.fullDetails) formattedNum += " $";
         SetSigned(coinsState.hCoin_USD, usd, coinsState.usdColor, formattedNum);
@@ -786,38 +779,44 @@ static LRESULT CALLBACK CoinsButton_CursorSubclassProc(HWND hButton, UINT msg, W
         StartGenericWindow(COINS_EXCHANGE_CLASS_NAME, "Exchange", L"TWSAPIClientTradingFloor.ExchangeCurrency", 320, 70);
         return 0;
     }
-    if (msg == WM_NCDESTROY)
+    if (msg == WM_NCDESTROY) {
+        if (HANDLE hIcon = RemoveProp(hButton, "hIcon"))
+            DestroyIcon(reinterpret_cast<HICON>(hIcon));
         RemoveWindowSubclass(hButton, CoinsButton_CursorSubclassProc, uIdSubclass);
+    }
     return DefSubclassProc(hButton, msg, wParam, lParam);
 }
 
 void addButtons(HWND hWnd, HINSTANCE hInst, LPCSTR buttonText, int x, int y, HMENU menuId, int iconId) {
-		// Create the button
+        // Create the button
         HWND hBtn = CreateWindow(
             "BUTTON", buttonText,
             WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
             x, y, 26, 26,
             hWnd, menuId, hInst, NULL
         );
+        if (!hBtn) return;
         SetWindowSubclass(hBtn, CoinsButton_CursorSubclassProc, 1, 0);
         // Store the icon via SetProp so WM_DRAWITEM can retrieve it with GetProp.
         // (BM_GETIMAGE is unreliable without BS_ICON in the style.)
         HICON hIcon = (HICON)LoadImage(hInst, MAKEINTRESOURCE(iconId), IMAGE_ICON, 24, 24, LR_DEFAULTCOLOR);
-        SetProp(hBtn, "hIcon", (HANDLE)hIcon);
+        if (hIcon)
+            SetProp(hBtn, "hIcon", (HANDLE)hIcon);
 
         // Add tooltip
         HWND hTip = CreateWindowA(TOOLTIPS_CLASS, NULL,
             WS_POPUP | TTS_ALWAYSTIP,
             CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
             hWnd, NULL, hInst, NULL);
-
-        TOOLINFOA ti = {};
-        ti.cbSize   = sizeof(ti);
-        ti.uFlags   = TTF_IDISHWND | TTF_SUBCLASS;
-        ti.hwnd     = hWnd;
-        ti.uId      = (UINT_PTR)hBtn;
-        ti.lpszText = (LPSTR)buttonText;
-        SendMessage(hTip, TTM_ADDTOOLA, 0, (LPARAM)&ti);
+        if (hTip) {
+            TOOLINFOA ti = {};
+            ti.cbSize   = sizeof(ti);
+            ti.uFlags   = TTF_IDISHWND | TTF_SUBCLASS;
+            ti.hwnd     = hWnd;
+            ti.uId      = (UINT_PTR)hBtn;
+            ti.lpszText = (LPSTR)buttonText;
+            SendMessage(hTip, TTM_ADDTOOLA, 0, (LPARAM)&ti);
+        }
 }
 
 // ─── Exchange Currency (FX conversion) popup ─────────────────────────────────
@@ -826,14 +825,17 @@ void addButtons(HWND hWnd, HINSTANCE hInst, LPCSTR buttonText, int x, int y, HME
 // converting between USD and EUR on IDEALPRO. Opened from the 🗘 icon at the
 // right of the last account-summary row.
 
-static void CoinsFx_UpdateTitle(HWND hWnd) {
+static double CoinsFx_MidRate() {
     const auto fx = api().fxSnap();
+    if (fx->bid > 0.0 && fx->ask > 0.0) return (fx->bid + fx->ask) / 2.0;
+    if (fx->last > 0.0)                 return fx->last;
+    if (fx->bid > 0.0)                  return fx->bid;
+    if (fx->ask > 0.0)                  return fx->ask;
+    return 0.0;
+}
 
-    double rate = 0.0;
-    if      (fx->bid > 0.0 && fx->ask > 0.0) rate = (fx->bid + fx->ask) / 2.0;
-    else if (fx->last > 0.0)                 rate = fx->last;
-    else if (fx->bid > 0.0)                  rate = fx->bid;
-    else if (fx->ask > 0.0)                  rate = fx->ask;
+static void CoinsFx_UpdateTitle(HWND hWnd) {
+    const double rate = CoinsFx_MidRate();
 
     HWND hCombo = GetDlgItem(hWnd, ID_DASHFX_ACTION_COMBO);
     HWND hEdit  = GetDlgItem(hWnd, ID_DASHFX_AMOUNT_EDIT);
@@ -876,13 +878,7 @@ static void CoinsFx_SubmitAndClose(HWND hWnd) {
     double amount = EditNum(hEdit);
 
     if (amount > 2.0) {
-        const auto fx = api().fxSnap();
-        double rate = 0.0;
-        if      (fx->bid > 0.0 && fx->ask > 0.0) rate = (fx->bid + fx->ask) / 2.0;
-        else if (fx->last > 0.0)                 rate = fx->last;
-        else if (fx->bid > 0.0)                  rate = fx->bid;
-        else if (fx->ask > 0.0)                  rate = fx->ask;
-
+        const double rate = CoinsFx_MidRate();
         if (rate > 0.0) {
             double quantityEUR = isBuy ? (amount / rate) : amount;
             api().submitCurrencyOrder(isBuy ? "BUY" : "SELL", quantityEUR);
@@ -1113,7 +1109,7 @@ static bool PromptLockAtStartup() {
 
     HWND hLockWnd = FindWindowA(LOCK_CLASS_NAME, NULL);
     MSG msg;
-    while (hLockWnd && IsWindow(hLockWnd) && GetMessage(&msg, NULL, 0, 0)) {
+    while (hLockWnd && IsWindow(hLockWnd) && GetMessage(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessage(&msg);
     }
@@ -1134,6 +1130,20 @@ void ShowAlertPopup(const AlertPopupData& a) {
         Diamonds_AddTitleEvent(data->symbol, data->conId, color, price);
         PlaySound_Async(209);
     }
+}
+
+struct CoinsOpenMarketItem { HWND hWnd; std::string symbol; };
+
+static std::vector<CoinsOpenMarketItem> Coins_CollectOpenMarkets() {
+    std::vector<CoinsOpenMarketItem> openMarkets;
+    openMarkets.reserve(marketStates.size());
+    for (const auto& [h, st] : marketStates) {
+        if (st && !st->symbol.empty()) openMarkets.push_back({h, st->symbol});
+    }
+    std::sort(openMarkets.begin(), openMarkets.end(), [](const auto& a, const auto& b) {
+        return a.symbol < b.symbol;
+    });
+    return openMarkets;
 }
 
 static void Coins_OnConnectionChanged(HWND hWnd) {
@@ -1186,10 +1196,9 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
 
             // Lock icon (hidden by default)
             coinsState.hCoin_Lock = CreateWindowW(L"STATIC", LOCK_GLYPH,
-                WS_CHILD | WS_VISIBLE | SS_CENTER | SS_NOTIFY,
+                WS_CHILD | SS_CENTER | SS_NOTIFY,
                 m + boxW - 90, y1, 20, 18, hWnd, (HMENU)ID_COIN_LOCK, hInst, NULL);
             SendMessage(coinsState.hCoin_Lock, WM_SETFONT, (WPARAM)hFont_Icons.get(), TRUE);
-            ShowWindow(coinsState.hCoin_Lock, SW_HIDE);
 
             coinsState.hCoin_Clock = Ctl(hWnd, "STATIC", "--",
                 WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOTIFY,
@@ -1373,13 +1382,11 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 coinsState.netLiqRefreshPending = false;
                 if (calcNetLiquidation && api().isMarketDataConnected() && api().isTradingConnected())
                     Coins_UpdateLabels(hWnd);
-            }
-            if (wParam == TIMER_MARKET_CLOCK) {
+            } else if (wParam == TIMER_MARKET_CLOCK) {
                 UpdateMarketClock(hWnd);
-            }
-            if (wParam == TIMER_COINS_SPEAKER) // 21000
+            } else if (wParam == TIMER_COINS_SPEAKER) { // 21000
                 Coins_SpeakDailyPnL();
-            if (wParam == TIMER_WATCHDOG || wParam == TIMER_WATCHDOG_DELAYED_START) { // 10000
+            } else if (wParam == TIMER_WATCHDOG || wParam == TIMER_WATCHDOG_DELAYED_START) { // 10000
                 if (wParam == TIMER_WATCHDOG_DELAYED_START)
                     KillTimer(hWnd, TIMER_WATCHDOG_DELAYED_START);
                 if (coinsState.shouldBeConnected && !api().isConnected()) {
@@ -1401,6 +1408,7 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             GetCursorPos(&pt);
 
             HMENU hMenu = CreatePopupMenu();
+            if (!hMenu) break;
             for (int i = 0; i < LINKS_COUNT; ++i) {
                 if (strcmp(quickLinks[i].label, "Month") == 0 || strcmp(quickLinks[i].label, "Portal") == 0 || strcmp(quickLinks[i].label, "WSB") == 0)
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
@@ -1442,6 +1450,7 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 
                 while (bKeepMenuAlive) {
                     HMENU hMenu = CreatePopupMenu();
+                    if (!hMenu) break;
                     
                     // Determine flags based on current API state
                     if (api().isConnected()) {
@@ -1456,30 +1465,24 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
 
                     // Re-evaluate window states on every loop iteration
                     int hasSubmenus = 0;
-                    if (hWnd && IsWindowVisible(hWnd)) { hasSubmenus++; AppendMenuW(hMenu, MF_STRING, ID_M_COINS, IsWindowAlwaysOnTop(COINS_CLASS_NAME) ? L"[ ★ ] Coins" : L"[  ] Coins"); }
-                    if (FindWindowA(DIAMONDS_CLASS_NAME, NULL))  { hasSubmenus++; AppendMenuW(hMenu, MF_STRING, ID_M_DIAMONDS,  IsWindowAlwaysOnTop(DIAMONDS_CLASS_NAME)  ? L"[ ★ ] Diamonds"  : L"[  ] Diamonds"); }
-                    if (FindWindowA(ORDERS_CLASS_NAME, NULL))    { hasSubmenus++; AppendMenuW(hMenu, MF_STRING, ID_M_ORDERS,    IsWindowAlwaysOnTop(ORDERS_CLASS_NAME)    ? L"[ ★ ] Orders"    : L"[  ] Orders"); }
-
-                    struct OpenMarketItem { HWND hWnd; std::string symbol; };
-                    std::vector<OpenMarketItem> openMarkets;
-                    openMarkets.reserve(marketStates.size());
-                    for (const auto& [h, st] : marketStates) {
-                        if (st && !st->symbol.empty()) openMarkets.push_back({h, st->symbol});
-                    }
-                    std::sort(openMarkets.begin(), openMarkets.end(), [](const auto& a, const auto& b) {
-                        return a.symbol < b.symbol;
-                    });
-                    for (size_t i = 0; i < openMarkets.size() && i < ID_M_MARKET_MAX; ++i) {
-                        std::wstring label = IsMarketAlwaysOnTop(openMarkets[i].symbol) ? 
-                            L"[ ★ ] Market: " + StringToWide(openMarkets[i].symbol) : 
-                            L"[  ] Market: " + StringToWide(openMarkets[i].symbol);
-                            
+                    auto appendTopToggle = [&](UINT id, bool pinned, const std::wstring& name) {
                         hasSubmenus++;
-                        AppendMenuW(hMenu, MF_STRING, ID_M_MARKET_BASE + (int)i, label.c_str());
+                        std::wstring label = (pinned ? L"[ ★ ] " : L"[  ] ") + name;
+                        AppendMenuW(hMenu, MF_STRING, id, label.c_str());
+                    };
+                    if (hWnd && IsWindowVisible(hWnd))          appendTopToggle(ID_M_COINS,    IsWindowAlwaysOnTop(COINS_CLASS_NAME),    L"Coins");
+                    if (FindWindowA(DIAMONDS_CLASS_NAME, NULL)) appendTopToggle(ID_M_DIAMONDS, IsWindowAlwaysOnTop(DIAMONDS_CLASS_NAME), L"Diamonds");
+                    if (FindWindowA(ORDERS_CLASS_NAME, NULL))   appendTopToggle(ID_M_ORDERS,   IsWindowAlwaysOnTop(ORDERS_CLASS_NAME),   L"Orders");
+
+                    const auto openMarkets = Coins_CollectOpenMarkets();
+                    for (size_t i = 0; i < openMarkets.size() && i < ID_M_MARKET_MAX; ++i) {
+                        appendTopToggle(ID_M_MARKET_BASE + (int)i,
+                                        IsMarketAlwaysOnTop(openMarkets[i].symbol),
+                                        L"Market: " + StringToWide(openMarkets[i].symbol));
                     }
-                    
-                    if (FindWindowA(SETTINGS_CLASS_NAME, NULL))  { hasSubmenus++; AppendMenuW(hMenu, MF_STRING, ID_M_SETTINGS,  IsWindowAlwaysOnTop(SETTINGS_CLASS_NAME)  ? L"[ ★ ] Settings"  : L"[  ] Settings"); }
-                    if (FindWindowA(DEBUGLOG_CLASS_NAME, NULL))  { hasSubmenus++; AppendMenuW(hMenu, MF_STRING, ID_M_DEBUGLOG,  IsWindowAlwaysOnTop(DEBUGLOG_CLASS_NAME)  ? L"[ ★ ] Debug Log" : L"[  ] Debug Log"); }
+
+                    if (FindWindowA(SETTINGS_CLASS_NAME, NULL)) appendTopToggle(ID_M_SETTINGS, IsWindowAlwaysOnTop(SETTINGS_CLASS_NAME), L"Settings");
+                    if (FindWindowA(DEBUGLOG_CLASS_NAME, NULL)) appendTopToggle(ID_M_DEBUGLOG, IsWindowAlwaysOnTop(DEBUGLOG_CLASS_NAME), L"Debug Log");
 
                     if (hasSubmenus) AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
 
@@ -1508,9 +1511,7 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                         case ID_M_CONNECT:
                         case ID_M_DISCONNECT:
                         case ID_M_EXIT:
-                            if (selectedCmd != 0) {
-                                PostMessage(hWnd, WM_COMMAND, selectedCmd, 0);
-                            }
+                            PostMessage(hWnd, WM_COMMAND, selectedCmd, 0);
                             bKeepMenuAlive = false;
                             break;
                         
@@ -1519,7 +1520,7 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                             if (selectedCmd >= ID_M_MARKET_BASE && selectedCmd < ID_M_MARKET_BASE + ID_M_MARKET_MAX) {
                                 SendMessage(hWnd, WM_COMMAND, selectedCmd, 0);
                                 // Menu stays open
-                            } else if (selectedCmd != 0) {
+                            } else {
                                 PostMessage(hWnd, WM_COMMAND, selectedCmd, 0);
                                 bKeepMenuAlive = false;
                             }
@@ -1608,6 +1609,7 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
 
                 case ID_M_EXIT_SOFT:
                     killGatewayOnExit = false;
+                    [[fallthrough]];
                 case ID_M_EXIT:
                     DestroyWindow(hWnd);
                     break;
@@ -1645,15 +1647,7 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 
                 default:
                     if (LOWORD(wParam) >= ID_M_MARKET_BASE && LOWORD(wParam) < ID_M_MARKET_BASE + ID_M_MARKET_MAX) {
-                        struct OpenMarketItem { HWND hWnd; std::string symbol; };
-                        std::vector<OpenMarketItem> openMarkets;
-                        openMarkets.reserve(marketStates.size());
-                        for (const auto& [h, st] : marketStates) {
-                            if (st && !st->symbol.empty()) openMarkets.push_back({h, st->symbol});
-                        }
-                        std::sort(openMarkets.begin(), openMarkets.end(), [](const auto& a, const auto& b) {
-                            return a.symbol < b.symbol;
-                        });
+                        const auto openMarkets = Coins_CollectOpenMarkets();
                         int index = LOWORD(wParam) - ID_M_MARKET_BASE;
                         if (index >= 0 && index < (int)openMarkets.size()) {
                             ToggleMarketAlwaysOnTop(openMarkets[index].hWnd, openMarkets[index].symbol);
@@ -1664,6 +1658,10 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             break;
         }
         case WM_DESTROY:
+            KillTimer(hWnd, TIMER_COINS_NETLIQ);
+            KillTimer(hWnd, TIMER_MARKET_CLOCK);
+            KillTimer(hWnd, TIMER_WATCHDOG);
+            KillTimer(hWnd, TIMER_WATCHDOG_DELAYED_START);
             appShuttingDown = true;
             api().disconnect();
             api().shutdown();

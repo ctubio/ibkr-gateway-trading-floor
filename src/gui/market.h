@@ -234,12 +234,12 @@ static std::vector<HWND> Market_BuildTabOrder(TsState* state) {
         if (!row.partialFill && row.hQtyEdit) order.push_back(row.hQtyEdit);
     }
     if (state->orderBarVisible) {
-        std::vector<HWND> barOrder = { state->hOrderPrice, state->hOrderStopPrice, state->hOrderProfitPrice, state->hOrderQty };
-        if (state->compactBar()) {
-            barOrder.erase(barOrder.begin() + 2);
-            barOrder.erase(barOrder.begin() + 1);
+        if (state->hOrderPrice) order.push_back(state->hOrderPrice);
+        if (!state->compactBar()) {
+            if (state->hOrderStopPrice)   order.push_back(state->hOrderStopPrice);
+            if (state->hOrderProfitPrice) order.push_back(state->hOrderProfitPrice);
         }
-        for (HWND h : barOrder) if (h) order.push_back(h);
+        if (state->hOrderQty) order.push_back(state->hOrderQty);
     }
     return order;
 }
@@ -366,7 +366,7 @@ static inline int TimeToSeconds(const std::string& timeStr) {
 }
 
 
-static void TimeSales_InsertTick(HWND hList, const std::string& time, COLORREF color, std::string priceStr, std::string sizeStr, int timeSec) {
+static void TimeSales_InsertTick(HWND hList, const std::string& time, COLORREF color, const std::string& priceStr, const std::string& sizeStr, int timeSec) {
     LVITEMA lvi = {};
     lvi.mask = LVIF_TEXT | LVIF_PARAM;
     lvi.iItem = 0;
@@ -658,8 +658,7 @@ static void Market_UpdateOrderRiskLabel(TsState* state) {
         InvalidateRect(state->hOrderQty, NULL, TRUE);
 
     std::string labelStr = std::format("{:.0f}", state->position + (state->orderSide == "BUY" ? qty : qty * -1));
-    if (SetWindowTextAIfChanged(state->hTotalQtyLabel, labelStr))
-        InvalidateRect(state->hTotalQtyLabel, NULL, TRUE);
+    SetWindowTextAIfChanged(state->hTotalQtyLabel, labelStr);
 
     if (state->compactBar()) return; // stop/profit-dependent hints don't apply overnight
 
@@ -787,21 +786,19 @@ static void OrderBar_Show(HWND hWnd, TsState* state, const std::string& side) {
     SetWindowTextA(state->hOrderLabel, side.substr(0, 1).c_str());
     InvalidateRect(state->hOrderLabel, NULL, TRUE);
 
+    const int fullShow = state->compactBar() ? SW_HIDE : SW_SHOW;
     ShowWindow(state->hOrderLabel,    SW_SHOW);
     ShowWindow(state->hTotalLabel,    SW_SHOW);
     ShowWindow(state->hTotalQtyLabel, SW_SHOW);
     ShowWindow(state->hOrderPrice,    SW_SHOW);
     ShowWindow(state->hOrderQty,      SW_SHOW);
 
-    ShowWindow(state->hOrderStopPrice,   state->compactBar() ? SW_HIDE : SW_SHOW);
-    ShowWindow(state->hOrderProfitPrice, state->compactBar() ? SW_HIDE : SW_SHOW);
-    ShowWindow(state->hProfitLossPercentLabel, state->compactBar() ? SW_HIDE : SW_SHOW);
-    ShowWindow(state->hProfitLossValueLabel, state->compactBar() ? SW_HIDE : SW_SHOW);
-    ShowWindow(state->hRRLabel,         state->compactBar() ? SW_HIDE : SW_SHOW);
-    ShowWindow(state->hOptQtyLabel,     state->compactBar() ? SW_HIDE : SW_SHOW);
-    ShowWindow(state->hOptStopLabel,    state->compactBar() ? SW_HIDE : SW_SHOW);
-    ShowWindow(state->hOptStopTarget,   state->compactBar() ? SW_HIDE : SW_SHOW);
-    ShowWindow(state->hOptProfitTarget, state->compactBar() ? SW_HIDE : SW_SHOW);
+    for (HWND h : { state->hOrderStopPrice, state->hOrderProfitPrice,
+                    state->hProfitLossPercentLabel, state->hProfitLossValueLabel,
+                    state->hRRLabel, state->hOptQtyLabel, state->hOptStopLabel,
+                    state->hOptStopTarget, state->hOptProfitTarget }) {
+        ShowWindow(h, fullShow);
+    }
     
     const double defStop = state->isForex ? FX_DEFAULT_STOP : stopGateway;
     const double defProfit = state->isForex ? FX_DEFAULT_PROFIT : profitGateway;
@@ -814,20 +811,14 @@ static void OrderBar_Show(HWND hWnd, TsState* state, const std::string& side) {
 }
 
 void Market_Layout_HideBar(HWND hWnd, TsState* state) {
-    ShowWindow(state->hOrderLabel, SW_HIDE);
-    ShowWindow(state->hOrderPrice, SW_HIDE);
-    ShowWindow(state->hOrderQty,   SW_HIDE);
-    ShowWindow(state->hOrderStopPrice, SW_HIDE);
-    ShowWindow(state->hOrderProfitPrice, SW_HIDE);
-    ShowWindow(state->hTotalLabel, SW_HIDE);
-    ShowWindow(state->hTotalQtyLabel, SW_HIDE);
-    ShowWindow(state->hProfitLossPercentLabel, SW_HIDE);
-    ShowWindow(state->hProfitLossValueLabel, SW_HIDE);
-    ShowWindow(state->hRRLabel, SW_HIDE);
-    ShowWindow(state->hOptQtyLabel, SW_HIDE);
-    ShowWindow(state->hOptStopLabel, SW_HIDE);
-    ShowWindow(state->hOptStopTarget, SW_HIDE);
-    ShowWindow(state->hOptProfitTarget, SW_HIDE);
+    for (HWND h : { state->hOrderLabel, state->hOrderPrice, state->hOrderQty,
+                    state->hOrderStopPrice, state->hOrderProfitPrice,
+                    state->hTotalLabel, state->hTotalQtyLabel,
+                    state->hProfitLossPercentLabel, state->hProfitLossValueLabel,
+                    state->hRRLabel, state->hOptQtyLabel, state->hOptStopLabel,
+                    state->hOptStopTarget, state->hOptProfitTarget }) {
+        ShowWindow(h, SW_HIDE);
+    }
     state->orderBarVisible = false;
     Market_TrimTimeSalesLists(state);
     Market_Layout(hWnd, state);
@@ -1082,6 +1073,17 @@ static LRESULT CALLBACK Market_EditSubclassProc(
     return res;
 }
 
+static std::string Market_OrderTifTypeBadge(const TradingAPI::OrderInfo& o) {
+    std::string badge;
+    if (!o.tif.empty() && o.tif != "GTC") badge += o.tif.front();
+    if (!o.orderType.empty() && o.orderType != "LMT") badge += o.orderType.front();
+    return badge;
+}
+
+static std::string Market_FormatOrderPrice(const TradingAPI::OrderInfo& o) {
+    return std::format("{:.{}f}", o.price > 0.0 ? o.price : 0.0, PriceDecimals(o.conId));
+}
+
 // Creates one editable-order row's controls (unpositioned, Market_LayoutOrderRows
 // places them) and pre-fills price/qty from the given order snapshot, mirroring
 // Orders_ShowInlinePanel() in orders.h minus its hOrderTypeHint label.
@@ -1095,10 +1097,7 @@ static MarketOrderRow Market_CreateOrderRow(HWND hWnd, HINSTANCE hInst, const Tr
     row.partialFill = (o.status == "Partially Filled");
     row.originalQty = o.totalQty;
     row.trailStopPrice = o.trailStopPrice;
-    std::string tifLabel = "";
-    std::string typeLabel = "";
-    if (!o.tif.empty() && o.tif != "GTC") tifLabel = std::string(1, o.tif.front());
-    if (!o.orderType.empty() && o.orderType != "LMT") typeLabel = std::string(1, o.orderType.front());
+    const std::string badge = Market_OrderTifTypeBadge(o);
 
     row.hPriceEdit = CreateWindowA("EDIT", "",
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_BORDER | ES_AUTOHSCROLL | ES_CENTER | ES_MULTILINE,
@@ -1106,7 +1105,7 @@ static MarketOrderRow Market_CreateOrderRow(HWND hWnd, HINSTANCE hInst, const Tr
     row.hQtyEdit = CreateWindowA("EDIT", "",
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_BORDER | ES_AUTOHSCROLL | ES_RIGHT | ES_MULTILINE,
         0, 0, 10, 10, hWnd, NULL, hInst, NULL);
-    row.hQtyTifLabel = CreateWindowExA(WS_EX_TRANSPARENT, "STATIC", (tifLabel + typeLabel).c_str(),
+    row.hQtyTifLabel = CreateWindowExA(WS_EX_TRANSPARENT, "STATIC", badge.c_str(),
         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
         0, 0, 10, 10, hWnd, NULL, hInst, NULL);
     row.hTotalLabel = CreateWindowExA(WS_EX_TRANSPARENT, "STATIC", "0",
@@ -1121,7 +1120,7 @@ static MarketOrderRow Market_CreateOrderRow(HWND hWnd, HINSTANCE hInst, const Tr
     SetWindowSubclass(row.hPriceEdit, Market_EditSubclassProc, MEDIT_PRICE, 0);
     SetWindowSubclass(row.hQtyEdit,   Market_EditSubclassProc, MEDIT_QTY,   0);
 
-    std::string priceStr = (o.price > 0) ? std::format("{:.{}f}", o.price, PriceDecimals(o.conId)) : std::format("{:.{}f}", 0.0, PriceDecimals(o.conId));
+    std::string priceStr = Market_FormatOrderPrice(o);
     SetWindowTextA(row.hPriceEdit, priceStr.c_str());
     std::string qtyStr = std::format("{:+}", o.totalQty * (o.action == "BUY" ? 1 : -1));
     SetWindowTextA(row.hQtyEdit, qtyStr.c_str());
@@ -1317,16 +1316,6 @@ static void Market_OnBook(TsState* state, const L2Book& book) {
             state->l2TickAt[row] = 0;
         state->l2Size[row] = newSize;
         state->l2Price[row] = newPrice;
-
-        if (populated) {
-            std::string price = Market_Fmt(newPrice, state->priceDec);
-            std::string size = Market_FmtSz(state, newSize);
-            ListView_SetItemText(state->hL2List, row, 0, (LPSTR)size.c_str());
-            ListView_SetItemText(state->hL2List, row, 1, (LPSTR)price.c_str());
-        } else {
-            ListView_SetItemText(state->hL2List, row, 0, (LPSTR)"");
-            ListView_SetItemText(state->hL2List, row, 1, (LPSTR)"");
-        }
     }
 
     // Bars are relative to the biggest row, so any change can rescale all rows.
@@ -1490,9 +1479,7 @@ static void Market_SyncOrderRows(HWND hWnd, TsState* state) {
             // Refresh price/qty from the live order, but never while the user is
             // actively typing in that field.
             if (existing->hPriceEdit && GetFocus() != existing->hPriceEdit) {
-                std::string priceStr = (o.price > 0)
-                    ? std::format("{:.{}f}", o.price, PriceDecimals(o.conId))
-                    : std::format("{:.{}f}", 0.0, PriceDecimals(o.conId));
+                std::string priceStr = Market_FormatOrderPrice(o);
                 if (SetWindowTextAIfChanged(existing->hPriceEdit, priceStr))
                     CenterEditText(existing->hPriceEdit);
             }
@@ -1502,14 +1489,7 @@ static void Market_SyncOrderRows(HWND hWnd, TsState* state) {
                     CenterEditText(existing->hQtyEdit);
             }
 
-            std::string tifLabel = "";
-            std::string typeLabel = "";
-            //if (!o.tif.empty() && o.tif != "GTC") tifLabel = o.tif;
-            //if (!o.orderType.empty() && o.orderType != "LMT") typeLabel = o.orderType;
-            if (!o.tif.empty() && o.tif != "GTC") tifLabel = std::string(1, o.tif.front());
-            if (!o.orderType.empty() && o.orderType != "LMT") typeLabel = std::string(1, o.orderType.front());
-            SetWindowTextA(existing->hQtyTifLabel,  (tifLabel + typeLabel).c_str());
-            InvalidateRect(existing->hQtyTifLabel,  NULL, TRUE);
+            SetWindowTextAIfChanged(existing->hQtyTifLabel, Market_OrderTifTypeBadge(o));
             Market_UpdateOrderRowTotalLabel(*existing); // keep the notional hint in sync too
         } else {
             const bool allowAutoFocus = !(waitingForNewOrder && o.parentId != 0);
@@ -1624,9 +1604,6 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
     state->sparkline.Draw(hdc, rc, (float)sparkW, HEADER_H - 2);
 
     // ── Color helpers ─────────────────────────────────────────────────────────
-    // COLORREF openColor = (L1.open > 0.0 && L1.last > 0.0) ?  (L1.last >= L1.open ? COINS_CLR_GREEN : COINS_CLR_RED) : textColor;
-    // COLORREF closeColor = (L1.prevClose > 0.0 && L1.last > 0.0) ?  (L1.last >= L1.prevClose ? COINS_CLR_GREEN : COINS_CLR_RED) : textColor;
-    COLORREF vwapColor  = (L1.vwap > 0.0 && L1.last > 0.0) ? (L1.last >= L1.vwap ? COINS_CLR_GREEN : COINS_CLR_RED) : textColor;
     COLORREF lowColor = textColor;
     COLORREF highColor = textColor;
     if (L1.low > 0.0 && L1.high > 0.0 && L1.last > 0.0) {
@@ -1676,21 +1653,6 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
     COLORREF uPnlColor = (uPnL > 0.0) ? COINS_CLR_GREEN : (uPnL < 0.0 ? COINS_CLR_RED : textColor);
     
     if (state->position == 0.0) { uPnlColor = textColor; }
-
-    double chg    = 0.0;
-    double chgPct = 0.0;
-    if (L1.last > 0.0) {
-        chg    = L1.change();
-        chgPct = L1.changePct();
-    }
-    // Measure change text (smaller font)
-    std::string chgStr = " " + FormatFixed(chg, state->priceDec) + "  " + FormatFixed(chgPct, 2) + "%";
-
-    auto rateColor = [&](double ratio) -> COLORREF {
-        if (ratio >= 3.0) return COINS_CLR_PINK;      // hot: 3x+ normal pace
-        if (ratio >= 1.5) return COINS_CLR_PURPLE;   // warming up
-        return COINS_CLR_BLUE;                             // normal pace
-    };
 
     // Row 1: O  C  H  L
     struct StatItem { const char* label; std::string value; COLORREF color; const wchar_t* wIcon = nullptr; };
@@ -1909,37 +1871,52 @@ static COLORREF L2_Mix(COLORREF a, COLORREF b, float t) {
                GetBValue(a) + (int)((GetBValue(b) - GetBValue(a)) * t));
 }
 
-static void Market_PaintL2Row(TsState* st, NMLVCUSTOMDRAW* cd) {
+struct L2PaintFrame {
+    RECT cl = {};
+    double maxSize = 0.0;
+    double avg = 0.0;
+    ULONGLONG now = 0;
+};
+
+static L2PaintFrame Market_BeginL2Paint(const TsState* st) {
+    L2PaintFrame f;
+    GetClientRect(st->hL2List, &f.cl);
+    double sum = 0.0;
+    int n = 0;
+    for (int i = 0; i < 12; ++i) {
+        if (st->l2Size[i] > 0.0) {
+            f.maxSize = std::max(f.maxSize, st->l2Size[i]);
+            sum += st->l2Size[i];
+            ++n;
+        }
+    }
+    f.avg = n ? sum / n : 0.0;
+    f.now = GetTickCount64();
+    return f;
+}
+
+static void Market_PaintL2Row(TsState* st, NMLVCUSTOMDRAW* cd, const L2PaintFrame& frame) {
     const int row = (int)cd->nmcd.dwItemSpec;
     if (row < 0 || row >= 12) return;
 
     HDC hdc = cd->nmcd.hdc;
-    RECT cl; GetClientRect(st->hL2List, &cl);
     RECT rc = {};
     if (!ListView_GetItemRect(st->hL2List, row, &rc, LVIR_BOUNDS)) return;
     rc.left = 0;
-    rc.right = cl.right - 5;
+    rc.right = frame.cl.right - 5;
     if (rc.bottom <= rc.top || rc.right <= rc.left) return;
 
     const bool ask = row < 6;
     const COLORREF accent = ask ? COINS_CLR_RED : COINS_CLR_BLUE;
     const COLORREF bg = darkMode ? DM_BG : GetSysColor(COLOR_WINDOW);
 
-    double maxSize = 0.0, sum = 0.0;
-    int n = 0;
-    for (int i = 0; i < 12; ++i) {
-        if (st->l2Size[i] > 0.0) {
-            maxSize = std::max(maxSize, st->l2Size[i]);
-            sum += st->l2Size[i];
-            ++n;
-        }
-    }
-    const double avg = n ? sum / n : 0.0;
+    const double maxSize = frame.maxSize;
+    const double avg = frame.avg;
     const double size = st->l2Size[row];
     const bool wall = avg > 0.0 && size >= avg * 1.5;
 
     float flash = 0.0f;
-    ULONGLONG age = GetTickCount64() - st->l2TickAt[row];
+    ULONGLONG age = frame.now - st->l2TickAt[row];
     if (st->l2TickAt[row] && age < 300)
         flash = 1.0f - (float)age / 300.0f;
 
@@ -1986,13 +1963,11 @@ static void Market_PaintL2Row(TsState* st, NMLVCUSTOMDRAW* cd) {
     drawDivider();
 }
 
-static void Market_PaintL2Pressure(TsState* st, HDC hdc) {
+static void Market_PaintL2Pressure(TsState* st, HDC hdc, const RECT& cl) {
     double askTot = 0.0, bidTot = 0.0;
     for (int i = 0; i < 12; ++i)
         (i < 6 ? askTot : bidTot) += st->l2Size[i];
 
-    RECT cl; GetClientRect(st->hL2List, &cl);
-    RECT last = {};
     int bottom = cl.bottom;
 
     RECT strip = { cl.right - 4, 0, cl.right, bottom };
@@ -2021,10 +1996,6 @@ static void Market_OnConnectionChanged(HWND hWnd, TsState* state) {
         if (state->hTsListF100) ListView_DeleteAllItems(state->hTsListF100);
         if (state->hTsListF1000) ListView_DeleteAllItems(state->hTsListF1000);
         if (state->hL2List) {
-            for (int row = 0; row < 12; ++row) {
-                ListView_SetItemText(state->hL2List, row, 0, (LPSTR)"");
-                ListView_SetItemText(state->hL2List, row, 1, (LPSTR)"");
-            }
             std::fill(std::begin(state->l2Size), std::end(state->l2Size), 0.0);
             std::fill(std::begin(state->l2Price), std::end(state->l2Price), 0.0);
             std::fill(std::begin(state->l2TickAt), std::end(state->l2TickAt), 0);
@@ -2086,19 +2057,18 @@ static void Market_OnPnl(TsState* state) {
 }
 
 static void Market_OnTicks(TsState* state, std::span<const Tick> ticks) {
-    if (!state) return;
+    if (!state || ticks.empty()) return;
+    const ULONGLONG now = GetTickCount64();
+    bool anyL2Match = false;
+    bool anyInserted = false;
     for (const Tick& tick : ticks) {
-        bool matchedL2Price = false;
         if (tick.price > 0.0 && state->hL2List) {
-            const ULONGLONG now = GetTickCount64();
             for (int i = 0; i < 12; ++i) {
                 if (state->l2Price[i] == tick.price) {
                     state->l2TickAt[i] = now;
-                    matchedL2Price = true;
+                    anyL2Match = true;
                 }
             }
-            if (matchedL2Price)
-                InvalidateRect(state->hL2List, NULL, FALSE);
         }
 
         COLORREF side = ThemeText();
@@ -2114,14 +2084,17 @@ static void Market_OnTicks(TsState* state, std::span<const Tick> ticks) {
         std::string timeStr = tick.time.substr(0, 5);
         std::string priceStr = FormatFixed(tick.price, 2);
         std::string sizeStr = FormatFixed(tick.size, 0);
-        if (tick.size >= 1.0)    TimeSales_InsertTick(state->hTsList, "", side, priceStr, sizeStr, state->lastTimeSec);
-        if (tick.size >= 100.0)  TimeSales_InsertTick(state->hTsListF100, timeStr, side, priceStr, sizeStr, state->lastTimeSec);
-        if (tick.size >= 1000.0) TimeSales_InsertTick(state->hTsListF1000, timeStr, side, priceStr, sizeStr, state->lastTimeSec);
-        Market_TrimTimeSalesLists(state);
+        if (tick.size >= 1.0)    { TimeSales_InsertTick(state->hTsList, "", side, priceStr, sizeStr, state->lastTimeSec); anyInserted = true; }
+        if (tick.size >= 100.0)  { TimeSales_InsertTick(state->hTsListF100, timeStr, side, priceStr, sizeStr, state->lastTimeSec); anyInserted = true; }
+        if (tick.size >= 1000.0) { TimeSales_InsertTick(state->hTsListF1000, timeStr, side, priceStr, sizeStr, state->lastTimeSec); anyInserted = true; }
 
-        state->volRate.add(GetTickCount64(), tick.size);
+        state->volRate.add(now, tick.size);
         state->marketHdrDirty = true;
     }
+    if (anyL2Match)
+        InvalidateRect(state->hL2List, NULL, FALSE);
+    if (anyInserted)
+        Market_TrimTimeSalesLists(state);
 }
 
 LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -2486,12 +2459,7 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
             } else {
                 bool matchedRow = false;
                 for (auto& row : state->orderRows) {
-                    if (hCtrl == row.hTotalLabel) {
-                        clr = row.action == "BUY" ? COINS_CLR_GREEN : COINS_CLR_RED;
-                        transparent = true; matchedRow = true;
-                        break;
-                    }
-                    if (hCtrl == row.hQtyTifLabel) {
+                    if (hCtrl == row.hTotalLabel || hCtrl == row.hQtyTifLabel) {
                         clr = (row.action == "BUY") ? COINS_CLR_GREEN : COINS_CLR_RED;
                         transparent = true; matchedRow = true;
                         break;
@@ -2579,15 +2547,17 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
         }
 
         if (hdr->idFrom == ID_MARKET_L2_LIST) {
+            static L2PaintFrame s_l2Frame;
             NMLVCUSTOMDRAW* cd = (NMLVCUSTOMDRAW*)lParam;
             switch (cd->nmcd.dwDrawStage) {
                 case CDDS_PREPAINT:
+                    if (state) s_l2Frame = Market_BeginL2Paint(state);
                     return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
                 case CDDS_ITEMPREPAINT:
-                    if (state) Market_PaintL2Row(state, cd);
+                    if (state) Market_PaintL2Row(state, cd, s_l2Frame);
                     return CDRF_SKIPDEFAULT;
                 case CDDS_POSTPAINT:
-                    if (state) Market_PaintL2Pressure(state, cd->nmcd.hdc);
+                    if (state) Market_PaintL2Pressure(state, cd->nmcd.hdc, s_l2Frame.cl);
                     return CDRF_DODEFAULT;
             }
             break;

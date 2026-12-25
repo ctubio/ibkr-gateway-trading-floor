@@ -105,6 +105,8 @@ struct DiamondRowCache {
     std::string pctNetLiq = "";  // for DCOL_MKTVAL multi-line display
     std::string upStr = "";  // for DCOL_ALERT multi-line display
     std::string downStr = "";  // for DCOL_ALERT multi-line display
+    std::string upDisplayStr = "";  // integer part of upStr for painting
+    std::string downDisplayStr = "";  // integer part of downStr for painting
     double upAlert = 0.0;  // for DCOL_ALERT multi-line display
     double downAlert = 0.0;  // for DCOL_ALERT multi-line display
     double imbalance = 0.0;  // for DCOL_IMBALANCE (>0 BUY, <0 SELL)
@@ -196,7 +198,6 @@ struct DiamondsTitleImbalance {
     std::string text;
     COLORREF color;
     int conId;
-    std::string symbol;
 };
 
 // Rows (currently displayed) whose |imbalance| >= the configured minimum,
@@ -212,7 +213,7 @@ static std::vector<DiamondsTitleImbalance> Diamonds_CollectTitleImbalances() {
         found.push_back({ mag, {
             row.symbol + " " + formatVolume(std::llabs(std::llround(row.imbalance))),
             row.imbalance > 0.0 ? COINS_CLR_GREEN : COINS_CLR_RED,
-            conId, row.symbol } });
+            conId } });
     }
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) {
         if (a.first != b.first) return a.first > b.first;
@@ -303,9 +304,11 @@ static void Diamonds_InvalidateCaption(HWND hWnd) {
     InvalidateRect(hWnd, &rc, TRUE);
 }
 
-static void Diamonds_UpdateEventTitle(HWND hWnd) {
+static void Diamonds_UpdateEventTitle(HWND hWnd, const std::vector<DiamondsTitleImbalance>* precollected = nullptr) {
+    std::vector<DiamondsTitleImbalance> owned;
+    const auto& imbalances = precollected ? *precollected : (owned = Diamonds_CollectTitleImbalances());
     std::string title;
-    for (const auto& im : Diamonds_CollectTitleImbalances()) {
+    for (const auto& im : imbalances) {
         if (!title.empty()) title += "  ";
         title += im.text;
     }
@@ -322,12 +325,13 @@ static void Diamonds_UpdateEventTitle(HWND hWnd) {
 void Diamonds_RefreshImbalanceTitle() {
     HWND hWnd = diamondsState.window;
     if (!hWnd || !IsWindow(hWnd)) return;
+    const auto imbalances = Diamonds_CollectTitleImbalances();
     std::string sig;
-    for (const auto& im : Diamonds_CollectTitleImbalances())
+    for (const auto& im : imbalances)
         sig += std::format("{}:{}:{};", im.conId, im.text, im.color == COINS_CLR_GREEN ? 'B' : 'S');
     if (sig == diamondsState.imbalanceTitleSig) return;
     diamondsState.imbalanceTitleSig = std::move(sig);
-    Diamonds_UpdateEventTitle(hWnd);
+    Diamonds_UpdateEventTitle(hWnd, &imbalances);
 }
 
 void Diamonds_AddTitleEvent(const std::string& symbol, int conId, COLORREF color, const std::string& price) {
@@ -338,7 +342,7 @@ void Diamonds_AddTitleEvent(const std::string& symbol, int conId, COLORREF color
     diamondsState.diamondsTitleEvents.push_front({ symbol + " " + displayPrice, color, conId, symbol });
     while (diamondsState.diamondsTitleEvents.size() > DIAMONDS_TITLE_EVENTS_MAX) diamondsState.diamondsTitleEvents.pop_back();
 
-    HWND hWnd = FindWindowA(DIAMONDS_CLASS_NAME, NULL);
+    HWND hWnd = diamondsState.window;
     if (hWnd && IsWindow(hWnd))
         Diamonds_UpdateEventTitle(hWnd);
 }
@@ -349,7 +353,7 @@ static void Diamonds_RefreshAlertCache() {
         diamondsState.alertCache[alert.conId] = alert;
 }
 
-static DiamondsWeeklyCloseCache Diamonds_GetWeeklyCloseCache(int conId) {
+static const DiamondsWeeklyCloseCache& Diamonds_GetWeeklyCloseCache(int conId) {
     auto& cached = diamondsState.weeklyCloseCache[conId];
     if (cached.closeAgo13Week > 0.0 && cached.closeAgo26Week > 0.0 && cached.closeAgo52Week > 0.0)
         return cached;
@@ -471,7 +475,9 @@ static void Diamonds_UpdateDivColumnsVisibility(HWND hWnd) {
         }
     }
 
-    MoveWindow(hWnd, left, windowRect.top, windowDiamondsWidth + extraWidth, windowRect.bottom - windowRect.top, TRUE);
+    const int targetWidth = windowDiamondsWidth + extraWidth;
+    if (left != windowRect.left || (windowRect.right - windowRect.left) != targetWidth)
+        MoveWindow(hWnd, left, windowRect.top, targetWidth, windowRect.bottom - windowRect.top, TRUE);
 }
 
 
@@ -568,13 +574,7 @@ static void Diamonds_LoadSymbolColors() {
 // entries, but only when the symbol is neither a current position NOR has an
 // alert set, a symbol with an alert is allowed to keep a color override
 // even while not held.
-static void Diamonds_CleanupStaleTabAssignments() {
-    std::unordered_set<int> liveConIds;
-    auto positions = api().positions();
-    for (auto const& [conId, info] : *positions)
-        liveConIds.insert(conId);
-    if (liveConIds.empty() || !api().isConnected()) return;
-
+static void Diamonds_CleanupStaleTabAssignments(const std::unordered_set<int>& liveConIds) {
     if (!diamondsState.tabMap.empty()) {
         bool changedTabs = false;
         for (auto it = diamondsState.tabMap.begin(); it != diamondsState.tabMap.end(); ) {
@@ -605,13 +605,7 @@ static void Diamonds_CleanupStaleTabAssignments() {
 // pruning it, so closed-out positions would otherwise accumulate there forever
 //, same rationale as Diamonds_CleanupStaleTabAssignments() above, just aimed
 // at a different registry subkey (Dividends instead of Tab_*/SymbolColors).
-static void Diamonds_CleanupStaleDividends() {
-    std::unordered_set<int> liveConIds;
-    auto positions = api().positions();
-    for (auto const& [conId, info] : *positions)
-        liveConIds.insert(conId);
-    if (liveConIds.empty() || !api().isConnected()) return;
-
+static void Diamonds_CleanupStaleDividends(const std::unordered_set<int>& liveConIds) {
     HKEY hKey;
     std::string fullPath = std::format("{}\\Dividends", APP_REG_ROOT);
     if (RegOpenKeyExA(HKEY_CURRENT_USER, fullPath.c_str(), 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
@@ -642,8 +636,19 @@ static void Diamonds_CleanupStaleDividends() {
         RegDelete("Dividends", name.c_str());
 }
 
+static void Diamonds_CleanupStaleRegistry() {
+    if (!api().isConnected()) return;
+    std::unordered_set<int> liveConIds;
+    auto positions = api().positions();
+    for (auto const& [conId, info] : *positions)
+        liveConIds.insert(conId);
+    if (liveConIds.empty()) return;
+    Diamonds_CleanupStaleTabAssignments(liveConIds);
+    Diamonds_CleanupStaleDividends(liveConIds);
+}
+
 static void Diamonds_SetTime(const std::string& time_str) {
-    HWND hDiamonds = FindWindowA(DIAMONDS_CLASS_NAME, NULL);
+    HWND hDiamonds = diamondsState.window;
     if (hDiamonds && IsWindow(hDiamonds)) {
         SetWindowTextA(GetDlgItem(hDiamonds, ID_DIAMONDS_ROW_TIMECLOCK), time_str.c_str());
     }
@@ -793,43 +798,39 @@ static const char* DIAMONDS_NO_DATA = "";
 
 static const double BOTTOM_SORT_VALUE = -999999.0;
 
-static void Diamonds_UpdatePnLCols(HWND hWnd, int conId) {
-    // Grab our new unified cache row
-    auto& row = diamondsState.dataCache[conId];
-    row.conId = conId; 
-    
+static void Diamonds_ApplyPnLInfo(DiamondRowCache& row, int conId, const TradingAPI::PositionInfo& pos) {
+    const auto& pnlSingle = pos.pnlSingle;
+    if (pnlSingle.conId <= 0) return;
+
+    row.sortValues[DCOL_DAILYPNL] = pnlSingle.dailyPnL;
+    row.textCols[DCOL_DAILYPNL] = std::format("{:+.2f}", pnlSingle.dailyPnL);
+
+    row.sortValues[DCOL_UNREALIZED_PL] = pnlSingle.unrealizedPnL;
+    row.textCols[DCOL_UNREALIZED_PL] = std::format("{:+.0f}", pnlSingle.unrealizedPnL);
+
+    // Recompute the % column, derived from unrealizedPnL / cost basis,
+    // NOT from last price, so it stays valid even when last == 0
+    // (market closed / no quote yet) and matches IBKR's own PnL figure
+    // rather than a reconstruction from price.
+    double shares = row.sortValues[DCOL_POSITION];
+    double costBasis = pos.avgCost * std::fabs(shares);
+    double pct = (costBasis > 0.0) ? pnlSingle.unrealizedPnL / costBasis * 100.0 : 0;
+    row.unrealizedPnLPctStr = std::format("{:.0f}%", pct);
+
+    row.textCols[DCOL_EXCHANGE] = pos.exchange;
+
+    diamondsState.dirtyRedraw.insert(conId);
+}
+
+static void Diamonds_UpdatePnLCols(int conId) {
+    if (!diamondsState.displayConIds.contains(conId)) return;
+    auto rowIt = diamondsState.dataCache.find(conId);
+    if (rowIt == diamondsState.dataCache.end()) return;
+
     auto positions = api().positions();
-    TradingAPI::PnlSinglePayload pnlSingle;
-    double avgCost = 0.0;
-    std::string exchange;
     auto it = positions->find(conId);
-    if (it != positions->end()) {
-        pnlSingle = it->second.pnlSingle;
-        avgCost = it->second.avgCost;
-        exchange = it->second.exchange;
-    }
-
-    if (pnlSingle.conId > 0) {
-        row.sortValues[DCOL_DAILYPNL] = pnlSingle.dailyPnL;
-        row.textCols[DCOL_DAILYPNL] = std::format("{:+.2f}", pnlSingle.dailyPnL);
-
-        row.sortValues[DCOL_UNREALIZED_PL] = pnlSingle.unrealizedPnL;
-        row.textCols[DCOL_UNREALIZED_PL] = std::format("{:+.0f}", pnlSingle.unrealizedPnL);
-
-        // Recompute the % column, derived from unrealizedPnL / cost basis,
-        // NOT from last price, so it stays valid even when last == 0
-        // (market closed / no quote yet) and matches IBKR's own PnL figure
-        // rather than a reconstruction from price.
-        double shares = row.sortValues[DCOL_POSITION];
-        double costBasis = avgCost * std::fabs(shares);
-        double pct = (costBasis > 0.0) ? pnlSingle.unrealizedPnL / costBasis * 100.0 : 0;
-        row.unrealizedPnLPctStr = std::format("{:.0f}%", pct);
-
-        
-        row.textCols[DCOL_EXCHANGE] = exchange;
-
-        diamondsState.dirtyRedraw.insert(conId);
-    }
+    if (it != positions->end())
+        Diamonds_ApplyPnLInfo(rowIt->second, conId, it->second);
 }
 
 // Dividend data changes rarely and is now fetched once per position via a
@@ -948,7 +949,7 @@ static void Diamonds_UpdateMarketCols(int conId, const TradingAPI::L1Book& t) {
         }
     };
 
-    DiamondsWeeklyCloseCache weeklyCloses = Diamonds_GetWeeklyCloseCache(conId);
+    const DiamondsWeeklyCloseCache& weeklyCloses = Diamonds_GetWeeklyCloseCache(conId);
     setWeekChangePct(DCOL_CHG13WEEK, weeklyCloses.closeAgo13Week);
     setWeekChangePct(DCOL_CHG26WEEK, weeklyCloses.closeAgo26Week);
     setWeekChangePct(DCOL_CHG52WEEK, weeklyCloses.closeAgo52Week);
@@ -1029,6 +1030,11 @@ static void Diamonds_UpdateAlertCols(int conId) {
     row.upAlert = std::atof(row.upStr.c_str());
     row.downAlert = std::atof(row.downStr.c_str());
 
+    size_t upDot = row.upStr.find('.');
+    row.upDisplayStr = (upDot == std::string::npos) ? row.upStr : row.upStr.substr(0, upDot);
+    size_t downDot = row.downStr.find('.');
+    row.downDisplayStr = (downDot == std::string::npos) ? row.downStr : row.downStr.substr(0, downDot);
+
     row.textCols[DCOL_ALERT] = row.upStr + "\n" + row.downStr;
     row.sortValues[DCOL_ALERT]   = (row.upAlert + row.downAlert) / 2.0;
 }
@@ -1105,6 +1111,8 @@ static void Diamonds_Repopulate(HWND hWnd, bool resort = true) {
         }
     }
 
+    diamondsState.displayConIds.reserve(rows.size());
+    diamondsState.displayOrder.reserve(rows.size());
     for (const auto& pos : rows)
         diamondsState.displayConIds.insert(pos.conId);
 
@@ -1142,7 +1150,7 @@ static void Diamonds_Repopulate(HWND hWnd, bool resort = true) {
         }
 
         if (isHeldPosition) {
-            Diamonds_UpdatePnLCols(hWnd, pos.conId);
+            Diamonds_ApplyPnLInfo(cacheRow, pos.conId, pos);
         } else {
             cacheRow.sortValues[DCOL_DAILYPNL] = BOTTOM_SORT_VALUE - cacheRow.conId;
             cacheRow.textCols[DCOL_DAILYPNL] = DIAMONDS_NO_DATA;
@@ -1255,6 +1263,8 @@ static void Diamonds_OnConnectionChanged(HWND hWnd) {
     } else {
         diamondsState.displayOrder.clear();
         diamondsState.displayConIds.clear();
+        diamondsState.trackedConIds.clear();
+        diamondsState.paintRowCache = nullptr;
         diamondsState.dataCache.clear();
         diamondsState.dirtyMarket.clear();
         diamondsState.dirtyRedraw.clear();
@@ -1364,7 +1374,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         });
         diamondsState.pnlToken = api().model().onAnyPnl([hWnd](int conId) {
             if (diamondsState.window != hWnd) return;
-            Diamonds_UpdatePnLCols(hWnd, conId);
+            Diamonds_UpdatePnLCols(conId);
         });
         diamondsState.alertsToken = api().model().onTopic(Topic::Alerts, [hWnd] {
             if (diamondsState.window != hWnd) return;
@@ -1644,7 +1654,6 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             RegSetDword(DIAMONDS_CLASS_NAME, "SortAsc", diamondsState.sortAsc ? 1 : 0);
             HWND hList = GetDlgItem(hWnd, ID_DIAMONDS_RESULTS_LIST);
             Diamonds_ApplySort(hList);
-            InvalidateRect(hList, NULL, FALSE);
             return 0;
         }
 
@@ -1654,8 +1663,9 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                 int row = act->iItem;
                 if (row >= 0 && row < (int)diamondsState.displayOrder.size()) {
                     int conId = diamondsState.displayOrder[row];
-                    std::string sym = diamondsState.dataCache[conId].textCols[DCOL_SYMBOL];
-                    StartMarket(sym, conId);
+                    auto it = diamondsState.dataCache.find(conId);
+                    if (it != diamondsState.dataCache.end())
+                        StartMarket(it->second.textCols[DCOL_SYMBOL], conId);
                 }
             }
         }
@@ -1666,7 +1676,8 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                 int row = act->iItem;
                 if (row >= 0 && row < (int)diamondsState.displayOrder.size()) {
                     int conId = diamondsState.displayOrder[row];
-                    std::string sym = diamondsState.dataCache[conId].textCols[DCOL_SYMBOL];
+                    auto cacheIt = diamondsState.dataCache.find(conId);
+                    std::string sym = (cacheIt != diamondsState.dataCache.end()) ? cacheIt->second.textCols[DCOL_SYMBOL] : std::string{};
 
                     // Determine current group assignment for this item.
                     auto mapIt = diamondsState.tabMap.find(conId);
@@ -1743,8 +1754,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         Diamonds_SaveTabMap();
                         Diamonds_Repopulate(hWnd);
                         InvalidateRect(hWnd, NULL, TRUE);
-                        Diamonds_CleanupStaleTabAssignments();
-                        Diamonds_CleanupStaleDividends();
+                        Diamonds_CleanupStaleRegistry();
                     } else if (cmd >= 200 && cmd <= 200 + DIAMONDS_COLOR_COUNT) {
                         // Color assignment.
                         int pickedIdx = cmd - 200;
@@ -1759,17 +1769,16 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         HWND hList = GetDlgItem(hWnd, ID_DIAMONDS_RESULTS_LIST);
                         ListView_RedrawItems(hList, row, row);
                         UpdateWindow(hList);
-                        Diamonds_CleanupStaleTabAssignments();
-                        Diamonds_CleanupStaleDividends();
+                        Diamonds_CleanupStaleRegistry();
                     } else if (cmd == 300 && conId > 0) {
-                        // Quick BUY placeholder: 1 share @ $1.00.
+                        // Quick BUY: 1 share @ last price.
                         auto quickQuote = api().quote(conId);
                         if (quickQuote && (*quickQuote).last > 0.0) {
                             double buyPrice = (*quickQuote).last;
                             SubmitUnsentOrderAsync(conId, sym, "BUY", false, 1.0, buyPrice, 0.0, 0.0, 0.0);
                         }
                     } else if (cmd == 301 && conId > 0) {
-                        // Quick SELL placeholder: 1 share @ 2x last price.
+                        // Quick SELL: 1 share @ last price.
                         auto quickQuote = api().quote(conId);
                         if (quickQuote && (*quickQuote).last > 0.0) {
                             double sellPrice = (*quickQuote).last;
@@ -1819,29 +1828,26 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         if (cit != diamondsState.symbolColors.end() &&
                             cit->second >= 0 && cit->second < DIAMONDS_COLOR_COUNT) {
                             cd->clrText = diamondColorPalette[cit->second].rgb;
-                            if (darkMode) cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
                         }
                         return CDRF_NEWFONT;
                     }
                     if (cd->iSubItem == DCOL_EXCHANGE) {
                         SelectObject(cd->nmcd.hdc, hFont12ptbold.get());
                         cd->clrText = ThemeText();
-                        if (darkMode) cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
                         return CDRF_NEWFONT;
                     }
                     if (cd->iSubItem == DCOL_VWAP) {
-                        if (cacheRow.textCols[DCOL_VWAP] != DIAMONDS_NO_DATA && !cacheRow.textCols[DCOL_VWAP].empty()) {
+                        if (!cacheRow.textCols[DCOL_VWAP].empty()) {
                             double diff = cacheRow.sortValues[DCOL_VWAP];
                             if      (diff > 0.0) cd->clrText = COINS_CLR_GREEN;
                             else if (diff < 0.0) cd->clrText = COINS_CLR_RED;
                             else cd->clrText = ThemeText();
                         }
-                        if (darkMode) cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
                         SelectObject(cd->nmcd.hdc, hFont14pt.get());
                         return CDRF_NEWFONT;
                     }
                     if (cd->iSubItem == DCOL_VOLRATE) {
-                        if (cacheRow.textCols[DCOL_VOLRATE] != DIAMONDS_NO_DATA && !cacheRow.textCols[DCOL_VOLRATE].empty()) {
+                        if (!cacheRow.textCols[DCOL_VOLRATE].empty()) {
                             double ratio = cacheRow.volRatio;
                             if      (ratio >= 3.0) cd->clrText = COINS_CLR_PINK;
                             else if (ratio >= 1.5) cd->clrText = COINS_CLR_PURPLE;
@@ -1849,7 +1855,6 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         } else {
                             cd->clrText = ThemeText();
                         }
-                        if (darkMode) cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
                         SelectObject(cd->nmcd.hdc, hFont14pt.get());
                         return CDRF_NEWFONT;
                     }
@@ -1864,7 +1869,6 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         if      (val > 0.0) cd->clrText = COINS_CLR_GREEN;
                         else if (val < 0.0) cd->clrText = COINS_CLR_RED;
                         else cd->clrText = ThemeText();
-                        if (darkMode) cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
                         if (cd->iSubItem == DCOL_CHG5MIN) {
                             SelectObject(cd->nmcd.hdc, hFont14pt.get());
                         } else {
@@ -1902,7 +1906,6 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         } else {
                             cd->clrText = ThemeText();
                         }
-                        if (darkMode) cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
                         SelectObject(cd->nmcd.hdc, hFont16pt.get());
                         return CDRF_NEWFONT;
                     }
@@ -1925,13 +1928,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                                        cacheRow.pctNetLiq.c_str(), COINS_CLR_GRAY);
                     }
                     if (cd->iSubItem == DCOL_AVGPRICE) {
-                        if (darkMode) {
-                            cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
-                            cd->clrText   = DM_TEXT;
-                        } else {
-                            cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
-                            cd->clrText   = LM_TEXT;
-                        }
+                        cd->clrText = ThemeText();
                         SelectObject(cd->nmcd.hdc, hFont14pt.get());
                         return CDRF_NEWFONT;
                     }
@@ -1939,26 +1936,19 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         double last = cacheRow.sortValues[DCOL_LAST];
                         COLORREF upColor = (last > 0 && cacheRow.upAlert > 0 && cacheRow.upAlert <= last) ? COINS_CLR_GREEN : COINS_CLR_GRAY;
                         COLORREF downColor = (last > 0 && cacheRow.downAlert > 0 && cacheRow.downAlert >= last) ? COINS_CLR_RED : COINS_CLR_GRAY;
-                        size_t upDot = cacheRow.upStr.find('.');
-                        std::string upText = (upDot == std::string::npos) ? cacheRow.upStr : cacheRow.upStr.substr(0, upDot);
-
-                        size_t downDot = cacheRow.downStr.find('.');
-                        std::string downText = (downDot == std::string::npos) ? cacheRow.downStr : cacheRow.downStr.substr(0, downDot);
-
-                        return TwoLine(cd, upText.c_str(), upColor, downText.c_str(), downColor);
+                        return TwoLine(cd, cacheRow.upDisplayStr.c_str(), upColor,
+                                       cacheRow.downDisplayStr.c_str(), downColor);
                     }
                     if (cd->iSubItem == DCOL_IMBALANCE) {
                         double val = cacheRow.imbalance;
                         if      (val > 0.0) cd->clrText = COINS_CLR_GREEN;
                         else if (val < 0.0) cd->clrText = COINS_CLR_RED;
                         else                cd->clrText = ThemeText();
-                        if (darkMode) cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
                         SelectObject(cd->nmcd.hdc, hFont11ptbold.get());
                         return CDRF_NEWFONT;
                     }
                     if (cd->iSubItem == DCOL_DIV_YIELD || cd->iSubItem == DCOL_DIV_DATE  ||  cd->iSubItem == DCOL_DIV_AMT || cd->iSubItem == DCOL_ANNUAL_DIV) {
                         cd->clrText = COINS_CLR_PURPLE;
-                        if (darkMode) cd->clrTextBk = RowBg(cd->nmcd.dwItemSpec);
                         SelectObject(cd->nmcd.hdc, hFont14pt.get());
                         return CDRF_NEWFONT;
                     }
@@ -2024,7 +2014,6 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
 
             HWND hList = GetDlgItem(hWnd, ID_DIAMONDS_RESULTS_LIST);
             Diamonds_ApplySort(hList);
-            InvalidateRect(hList, NULL, FALSE);
         }
         if (wParam == TIMER_DIAMONDS_PAINT) {
             Diamonds_FlushDirty(hWnd);
@@ -2051,14 +2040,19 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         diamondsState.imbalancesVisible = false;
         diamondsState.viewSelectionEnabled = 0;
         diamondsState.imbalanceTitleSig.clear();
+        diamondsState.paintRowCache = nullptr;
+        diamondsState.displayOrder.clear();
+        diamondsState.displayConIds.clear();
         diamondsState.dataCache.clear();
         diamondsState.dirtyMarket.clear();
         diamondsState.dirtyRedraw.clear();
         diamondsState.trackedConIds.clear();
+        diamondsState.titleHitRects.clear();
         diamondsState.dirty = false;
         diamondsState.paintGraphics.reset();
         diamondsState.sparklines.clear();
-        diamondsState.dividendCache.clear();   // NEW
+        diamondsState.weeklyCloseCache.clear();
+        diamondsState.dividendCache.clear();
         diamondsState.caption.Free(true);
         if (diamondsState.rowHeightImageList) {
             ImageList_Destroy(diamondsState.rowHeightImageList);
