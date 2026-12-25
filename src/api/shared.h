@@ -158,6 +158,7 @@ static double NetLiquidation = 0.0;
 
 struct MarketOrderRow {
     int    orderId       = 0;
+    int    parentId      = 0;
     HWND   hPriceEdit    = NULL;
     HWND   hQtyEdit      = NULL;
     HWND   hTotalLabel   = NULL;   // bottom-right of Qty: notional value hint

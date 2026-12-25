@@ -751,14 +751,19 @@ void Market_Focus_OrderRow(TsState* state) {
         int len = GetWindowTextLengthA(state->hOrderPrice);
         SendMessageA(state->hOrderPrice, EM_SETSEL, len, len);
     } else {
+        HWND hTarget = NULL;
         for (auto it = state->orderRows.rbegin(); it != state->orderRows.rend(); ++it) {
-            auto& row = *it;
-            if (row.hPriceEdit) {
-                SetFocus(row.hPriceEdit);
-                int len = GetWindowTextLengthA(row.hPriceEdit);
-                SendMessageA(row.hPriceEdit, EM_SETSEL, len, len);
+            if (!it->hPriceEdit) continue;
+            if (it->parentId == 0) {
+                hTarget = it->hPriceEdit;
                 break;
             }
+            if (!hTarget) hTarget = it->hPriceEdit;
+        }
+        if (hTarget) {
+            SetFocus(hTarget);
+            int len = GetWindowTextLengthA(hTarget);
+            SendMessageA(hTarget, EM_SETSEL, len, len);
         }
     }
 }
@@ -1080,9 +1085,10 @@ static LRESULT CALLBACK Market_EditSubclassProc(
 // Creates one editable-order row's controls (unpositioned, Market_LayoutOrderRows
 // places them) and pre-fills price/qty from the given order snapshot, mirroring
 // Orders_ShowInlinePanel() in orders.h minus its hOrderTypeHint label.
-static MarketOrderRow Market_CreateOrderRow(HWND hWnd, HINSTANCE hInst, const TradingAPI::OrderInfo& o) {
+static MarketOrderRow Market_CreateOrderRow(HWND hWnd, HINSTANCE hInst, const TradingAPI::OrderInfo& o, bool autoFocus = true) {
     MarketOrderRow row;
     row.orderId     = o.orderId;
+    row.parentId    = o.parentId;
     row.action      = o.action;
     row.orderType   = o.orderType;
     row.tif         = o.tif;
@@ -1120,8 +1126,10 @@ static MarketOrderRow Market_CreateOrderRow(HWND hWnd, HINSTANCE hInst, const Tr
     std::string qtyStr = std::format("{:+}", o.totalQty * (o.action == "BUY" ? 1 : -1));
     SetWindowTextA(row.hQtyEdit, qtyStr.c_str());
 
-    HWND focus = GetFocus();
-    if (!focus || focus == hWnd) SetFocus(row.hPriceEdit);
+    if (autoFocus) {
+        HWND focus = GetFocus();
+        if (!focus || focus == hWnd) SetFocus(row.hPriceEdit);
+    }
 
     return row;
 }
@@ -1418,7 +1426,12 @@ static void Market_SyncOrderRows(HWND hWnd, TsState* state) {
     HINSTANCE hInst = (HINSTANCE)GetWindowLongPtr(hWnd, GWLP_HINSTANCE);
     const size_t originalRowCount = state->orderRows.size();
     bool layoutNeeded = false;
-    bool focusNewRow = false;
+    const ULONGLONG now = GetTickCount64();
+    const bool waitingForNewOrder = state->focusNewOrderUntil && now <= state->focusNewOrderUntil;
+    if (state->focusNewOrderUntil && !waitingForNewOrder)
+        state->focusNewOrderUntil = 0;
+    int focusNewOrderId = -1;
+    HWND focusNewEdit = NULL;
 
     auto orders = orderSort(*api().orders());
     std::vector<TradingAPI::OrderInfo> matched;
@@ -1472,6 +1485,7 @@ static void Market_SyncOrderRows(HWND hWnd, TsState* state) {
             existing->originalQty = o.totalQty;
             existing->orderType   = o.orderType;
             existing->tif         = o.tif;
+            existing->parentId    = o.parentId;
 
             // Refresh price/qty from the live order, but never while the user is
             // actively typing in that field.
@@ -1498,11 +1512,13 @@ static void Market_SyncOrderRows(HWND hWnd, TsState* state) {
             InvalidateRect(existing->hQtyTifLabel,  NULL, TRUE);
             Market_UpdateOrderRowTotalLabel(*existing); // keep the notional hint in sync too
         } else {
-            state->orderRows.push_back(Market_CreateOrderRow(hWnd, hInst, o));
+            const bool allowAutoFocus = !(waitingForNewOrder && o.parentId != 0);
+            MarketOrderRow newRow = Market_CreateOrderRow(hWnd, hInst, o, allowAutoFocus);
+            state->orderRows.push_back(newRow);
             layoutNeeded = true;
-            if (state->focusNewOrderUntil) {
-                focusNewRow = GetTickCount64() <= state->focusNewOrderUntil;
-                state->focusNewOrderUntil = 0;
+            if (waitingForNewOrder && o.parentId == 0 && o.orderId > focusNewOrderId && newRow.hPriceEdit) {
+                focusNewOrderId = o.orderId;
+                focusNewEdit = newRow.hPriceEdit;
             }
         }
     }
@@ -1518,12 +1534,12 @@ static void Market_SyncOrderRows(HWND hWnd, TsState* state) {
     if (state->orderRows.size() != originalRowCount) layoutNeeded = true;
     if (layoutNeeded) Market_Layout(hWnd, state);
 
-    if (focusNewRow && !state->orderRows.empty() && !state->orderBarVisible) {
-        HWND hEdit = state->orderRows.back().hPriceEdit;
-        if (hEdit) {
-            SetFocus(hEdit);
-            int len = GetWindowTextLengthA(hEdit);
-            SendMessageA(hEdit, EM_SETSEL, len, len);
+    if (focusNewEdit) {
+        state->focusNewOrderUntil = 0;
+        if (!state->orderBarVisible) {
+            SetFocus(focusNewEdit);
+            int len = GetWindowTextLengthA(focusNewEdit);
+            SendMessageA(focusNewEdit, EM_SETSEL, len, len);
         }
     }
 }
