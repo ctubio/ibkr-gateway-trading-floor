@@ -283,15 +283,17 @@ public:
     // Pushes contract `conId` (on `exchange`) to every other TWS window/app
     // currently linked to the same group, so they switch their symbol to match.
     // The client subscribes to display-group events during connection setup.
-    void updateDisplayGroup(int conId, std::string exchange = "SMART");
+    void updateDisplayGroup(int conId);
 
-    // ── Historical Data (on-demand) ──────────────────────────────────────────
-        // Fetches historical bars for `symbol` (resolved from the current
-        // portfolio first, then via contract details). Blocks the
-        // calling thread (safe from an HTTP handler thread, NOT the UI thread)
-        // until the async TWS response completes or timeoutMs elapses. Returns
-        // formatted rows "Date,Open,High,Low,Close,Wap,Volume,TradesCount";
-        // empty on failure, timeout, or unknown symbol.
+    // ── Historical Data ─────────────────────────────────────────────────────
+    // Requests a fixed snapshot of historical bars for `symbol` and blocks the
+    // calling thread until TWS returns the complete response or timeoutMs elapses.
+    // The symbol is resolved from the current portfolio first, then from contract
+    // details. This method must be called from a worker thread, never the UI
+    // thread. It returns comma-separated rows in this format:
+    // "Date,Open,High,Low,Close,Wap,Volume,TradesCount".
+    // Returns an empty vector when disconnected or when the symbol, lookup,
+    // request, or wait fails.
     std::vector<std::string> getHistoricalDataSync(const std::string& symbol, const std::string& timeframe, int timeoutMs = 15000);
 
 private:

@@ -29,11 +29,10 @@ struct CoreState {
     struct MarketInstrument {
         int reqIdMarketDataL1 = 0;
         int reqIdMarketDataL2 = 0;
-        int l2Retries = 0;
         int reqIdPnLSingle = 0;
-        // SMART tick-by-tick subscription for open Market windows.
-        int reqIdTicksSmart = 0;
+        int reqIdTicks = 0;
         int l1Holders = 0;
+        int l2Retries = 0;
         bool l2Holder = false;
         bool baseHolder = false;
         L1Book L1BookData;
