@@ -901,6 +901,10 @@ static void Market_SubmitOrderBar(HWND hMarket, TsState* st) {
         if (profitPrice > 0.0 && profitPrice < minDist) {
             fail(std::format("Profit must be at least {:.{}f}.", minDist, st->priceDec), "Invalid Profit Price"); return;
         }
+
+        // Stop-loss and profit-taker edit fields are distances from the fill
+        // price when an entry limit price is set (price > 0).  With price == 0,
+        // they are market-order inputs and must instead be absolute prices.
         double stopPriceAwayFrom = price > 0 ? price : st->l1Info.last;
         if (price > 0 && stopPrice > 0)   stopPrice   = st->orderSide == "BUY" ? price - stopPrice   : price + stopPrice;
         if (price > 0 && profitPrice > 0) profitPrice = st->orderSide == "BUY" ? price + profitPrice : price - profitPrice;
@@ -992,7 +996,7 @@ static LRESULT CALLBACK Market_EditSubclassProc(
 
         // ── Shift+ESC: cancel every order for this symbol ────────────────────
         // ── CTRL: toggle BUY/SELL order bar (falls through to default) ───────
-        if (wParam == VK_ESCAPE || wParam == VK_CONTROL || wParam == 'X' || wParam == 'E' || wParam == 'A' || wParam == 'N' || wParam == 'M' || wParam == 'S') { // intentionally intercepting on edit controls
+        if (wParam == VK_ESCAPE || wParam == VK_CONTROL || wParam == 'X' || wParam == 'E' || wParam == 'A' || wParam == 'N' || wParam == 'M' || wParam == 'S' || wParam == 'Z') { // intentionally intercepting on edit controls
             SendMessage(hMarket, WM_KEYDOWN, wParam, lParam);
             return 0;
         }
@@ -1726,7 +1730,10 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
                     SetTextColor(hdc, state->ttsOn ? (darkMode ? COINS_CLR_WHITE : COINS_CLR_BLACK) : COINS_CLR_GRAY);
                 } else if (isMoonIcon) {
                     state->moonRect = ir;
-                    SetTextColor(hdc, state->isOvernight ? COINS_CLR_YELLOW : COINS_CLR_GRAY);
+                    COLORREF moonColor = COINS_CLR_GRAY;
+                    if (g_moonMode == MOON_MAX_REBATE_GTC) moonColor = COINS_CLR_WHITE;
+                    else if (g_moonMode == MOON_SMART_DAY) moonColor = COINS_CLR_YELLOW;
+                    SetTextColor(hdc, moonColor);
                 } else {
                     SetTextColor(hdc, labelColor);
                 }
@@ -1862,19 +1869,21 @@ static void Market_ToggleTTS(HWND hWnd, TsState* state) {
     state->marketHdrDirty = true;
 }
 
-static void Market_ToggleOVN(HWND hWnd, TsState* state) {
-    state->isOvernight = !state->isOvernight;
-    
-    if (!state->symbol.empty()) {
-        std::string windowKey = std::format("{}_{}", MARKET_CLASS_NAME, state->symbol);
-        RegSetDword(windowKey.c_str(), "OVERNIGHT", state->isOvernight ? 1 : 0);
-    }
-    if (state->orderBarVisible) {
+static void Market_ApplyMoonMode(HWND hWnd, TsState* state) {
+    bool newOvernight = (g_moonMode == MOON_SMART_DAY);
+    bool barModeChanged = (state->isOvernight != newOvernight);
+    state->isOvernight = newOvernight;
+    if (state->orderBarVisible && barModeChanged) {
         Market_Layout_HideBar(hWnd, state);
         OrderBar_Show(hWnd, state, state->orderSide);
     }
-    SetFocus(hWnd);
     state->marketHdrDirty = true;
+}
+
+static void Market_ToggleOVN(HWND hWnd, TsState* state) {
+    MoonMode_Cycle();
+    Market_ApplyMoonMode(hWnd, state);
+    SetFocus(hWnd);
 }
 
 static COLORREF L2_Mix(COLORREF a, COLORREF b, float t) {
@@ -2198,13 +2207,10 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
         state->hTotalLabel  = makeHintLabel(SS_RIGHT);
         state->hTotalQtyLabel = makeHintLabel(SS_RIGHT);
 
-        // Restore filter
+        // Restore global moon mode & per-window minimized state
+        state->isOvernight = (g_moonMode == MOON_SMART_DAY);
         if (!state->symbol.empty()) {
             std::string windowKey = std::format("{}_{}", MARKET_CLASS_NAME, state->symbol);
-            if (RegGetDword(windowKey.c_str(), "OVERNIGHT", 0)) {
-                state->isOvernight = false;
-                Market_ToggleOVN(hWnd, state);
-            }
             if (RegGetDword(windowKey.c_str(), "Minimized", 0)) {
                 state->minimized = false;
                 Market_Minimize(hWnd, state);
@@ -2229,6 +2235,11 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
             if (it == marketStates.end() || !it->second) return;
             SharedTts().ReapplySavedVoice();
             if (it->second->ttsOn) Market_SpeakLast(it->second);
+        });
+        state->moonModeToken = api().model().onTopic(Topic::MoonMode, [hWnd] {
+            auto it = marketStates.find(hWnd);
+            if (it == marketStates.end() || !it->second) return;
+            Market_ApplyMoonMode(hWnd, it->second);
         });
         state->executionsToken = api().model().onTopic(Topic::Executions, [hWnd] {
             auto it = marketStates.find(hWnd);
@@ -2341,6 +2352,27 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
         }
         if (wParam == 'S') {
             Market_ToggleTTS(hWnd, state);
+            return 0;
+        }
+        if (wParam == 'Z') {
+            if (state->orderBarVisible && !state->compactBar()) {
+                std::string zero = std::format("{:.{}f}", 0.0, state->priceDec);
+                auto setZero = [&](HWND hEdit) {
+                    if (!hEdit) return;
+                    SetWindowTextA(hEdit, zero.c_str());
+                    if (GetFocus() == hEdit) {
+                        int len = GetWindowTextLengthA(hEdit);
+                        SendMessageA(hEdit, EM_SETSEL, len, len);
+                    }
+                };
+                setZero(state->hOrderStopPrice);
+                setZero(state->hOrderProfitPrice);
+                Market_UpdateOrderRiskLabel(state);
+                Market_RedrawHintsFor(state, state->hOrderStopPrice);
+                Market_RedrawHintsFor(state, state->hOrderProfitPrice);
+                if (state->hOrderStopPrice)   InvalidateRect(state->hOrderStopPrice, NULL, TRUE);
+                if (state->hOrderProfitPrice) InvalidateRect(state->hOrderProfitPrice, NULL, TRUE);
+            }
             return 0;
         }
         if (wParam == VK_TAB) {
@@ -2665,6 +2697,7 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
             state->connectionToken.reset();
             state->alertsToken.reset();
             state->ttsVoiceToken.reset();
+            state->moonModeToken.reset();
             state->executionsToken.reset();
             state->quoteToken.reset();
             state->pnlToken.reset();

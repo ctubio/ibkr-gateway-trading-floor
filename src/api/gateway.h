@@ -232,7 +232,12 @@ public:
     // Transmit a cancel request for the given order.
     void cancelOrder(int orderId, bool refresh);
     // Submit a new limit order
+    // stopPrice and profitPrice are absolute prices.  Callers placing a limit
+    // entry (price > 0) must first convert distance inputs to absolute prices.
+    // For a market entry (price == 0), both inputs are supplied as absolute prices.
     void submitOrder(int conId, std::string symbol, std::string action, bool isOvernight, double qty, double price, double stopPrice, double stopPriceAwayFrom, double profitPrice, bool transmit = true);
+    // Set TWS/Gateway global Smart Routing defaultAlgorithm (e.g. "SMART", "SMART MaxRebate").
+    void setSmartRoutingAlgorithm(std::string algorithm);
     // Resubmit an existing order with a new limit price and quantity while
     // keeping all other order fields (type, action, exchange, …) intact.
     // Pass price=0 to keep the original limit price.

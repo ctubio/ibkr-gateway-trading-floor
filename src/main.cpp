@@ -56,6 +56,7 @@ public:
         CreateScreenFlashOverlay(hInst_);
 
         LoadRegistrySettings();
+        MoonMode_Load();
 
         if (!lockScreen.empty()) {
             if (!PromptLockAtStartup()) {

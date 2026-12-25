@@ -9,7 +9,7 @@ struct Tick {
     std::string exchange;
 };
 
-enum class Topic { Connection, Account, Positions, Orders, Executions, FxRate, SymbolResults, Alerts, TtsVoice };
+enum class Topic { Connection, Account, Positions, Orders, Executions, FxRate, SymbolResults, Alerts, TtsVoice, MoonMode };
 
 class Model {
     enum class SubscriptionKind { Topic, Quote, AnyQuote, Pnl, AnyPnl, OrdersFor, Ticks, Book };

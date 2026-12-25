@@ -83,6 +83,18 @@ static UINT taskbarCreatedMessage = 0;
 static const wchar_t SPEAKER_GLYPH[] = L"\uE767";
 // glyph: E708 = QuietHours on (Segoe MDL2 Assets)
 static const wchar_t MOON_GLYPH[] = L"\uE708";
+
+enum MoonMode : int {
+    MOON_SMART_GTC      = 0, // gray:   SMART, GTC, with stop and profit
+    MOON_MAX_REBATE_GTC = 1, // white:  SMART MaxRebate, GTC, with stop and profit
+    MOON_SMART_DAY      = 2, // yellow: SMART, DAY (overnight), no stop or profit
+};
+
+inline int g_moonMode = MOON_SMART_GTC;
+
+static const char* MoonMode_Algorithm(int mode) {
+    return (mode == MOON_MAX_REBATE_GTC) ? "SMART MaxRebate" : "SMART";
+}
 // glyph: E72E = Lock on (Segoe MDL2 Assets)
 static const wchar_t LOCK_GLYPH[] = L"\uE72E";
 // glyph: E7C1 = Flag on (Segoe MDL2 Assets)
@@ -108,6 +120,24 @@ static const void* force_riched20_link = (void*)CreateTextServices;
 TradingAPI& api() {
     static TradingAPI* TWS_API = new TradingAPI();
     return *TWS_API;
+}
+
+static void MoonMode_Load() {
+    DWORD raw = RegGetDword(SETTINGS_CLASS_NAME, "MoonMode", MOON_SMART_GTC);
+    g_moonMode = (raw <= MOON_SMART_DAY) ? static_cast<int>(raw) : MOON_SMART_GTC;
+    api().setSmartRoutingAlgorithm(MoonMode_Algorithm(g_moonMode));
+}
+
+static void MoonMode_Set(int mode) {
+    if (mode < MOON_SMART_GTC || mode > MOON_SMART_DAY) mode = MOON_SMART_GTC;
+    g_moonMode = mode;
+    RegSetDword(SETTINGS_CLASS_NAME, "MoonMode", static_cast<DWORD>(mode));
+    api().setSmartRoutingAlgorithm(MoonMode_Algorithm(mode));
+    api().model().markDirty(Topic::MoonMode);
+}
+
+static void MoonMode_Cycle() {
+    MoonMode_Set((g_moonMode + 1) % 3);
 }
 
 void StartOrders();
@@ -161,6 +191,7 @@ struct TsState {
     Model::Token connectionToken;
     Model::Token alertsToken;
     Model::Token ttsVoiceToken;
+    Model::Token moonModeToken;
     Model::Token executionsToken;
     Model::Token quoteToken;
     Model::Token pnlToken;
