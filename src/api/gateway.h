@@ -1,6 +1,6 @@
 #pragma once
 
-
+#include <initguid.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <windowsx.h>
