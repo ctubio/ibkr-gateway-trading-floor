@@ -32,6 +32,7 @@ void StartMarket(const std::string& symbol = "", int conId = 0) {
         StartMarketSearch();
         return;
     }
+    Settings_Market_AddRecent(symbol, conId);
     std::string key = std::string(MARKET_CLASS_NAME) + "_" + symbol;
 
     // Already open for this symbol -- StartGenericWindow below will just

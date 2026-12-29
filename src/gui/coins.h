@@ -34,6 +34,9 @@ void StartCoins(HINSTANCE hInst) { StartGenericWindow(COINS_CLASS_NAME, "Trading
 #define ID_M_MARKET_BASE 1500
 #define ID_M_MARKET_MAX   100
 
+#define ID_M_RECENT_BASE 1600
+#define ID_M_RECENT_MAX    10
+
 #define ID_M_LINKS_BASE  1700   // one command ID per quick link below
 
 #define TIMER_WATCHDOG               1800
@@ -778,9 +781,43 @@ static LRESULT CALLBACK CoinsButton_CursorSubclassProc(HWND hButton, UINT msg, W
         SetCursor(LoadCursor(NULL, IDC_HAND));
         return TRUE;
     }
-    if (msg == WM_RBUTTONUP && GetDlgCtrlID(hButton) == ID_MB_EXCHANGE) {
-        StartGenericWindow(COINS_EXCHANGE_CLASS_NAME, "Exchange", L"TWSAPIClientTradingFloor.ExchangeCurrency", 320, 70);
-        return 0;
+    if (msg == WM_RBUTTONUP) {
+        const int ctrlId = GetDlgCtrlID(hButton);
+        if (ctrlId == ID_MB_EXCHANGE) {
+            StartGenericWindow(COINS_EXCHANGE_CLASS_NAME, "Exchange", L"TWSAPIClientTradingFloor.ExchangeCurrency", 320, 70);
+            return 0;
+        }
+        if (ctrlId == ID_MB_MARKET) {
+            HWND hParent = GetParent(hButton);
+            if (!hParent || lockHotkeys) return 0;
+
+            const auto recent = Settings_Market_GetRecent();
+            HMENU hMenu = CreatePopupMenu();
+            if (!hMenu) return 0;
+
+            if (recent.empty()) {
+                AppendMenuA(hMenu, MF_STRING | MF_GRAYED, 0, "(No recent instruments)");
+            } else {
+                const size_t count = std::min<size_t>(recent.size(), ID_M_RECENT_MAX);
+                for (size_t i = 0; i < count; ++i) {
+                    AppendMenuA(hMenu, MF_STRING, ID_M_RECENT_BASE + static_cast<int>(i), recent[i].symbol.c_str());
+                }
+            }
+
+            POINT pt;
+            GetCursorPos(&pt);
+            SetForegroundWindow(hParent);
+            int cmd = TrackPopupMenu(hMenu,
+                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+                pt.x, pt.y, 0, hParent, NULL);
+            DestroyMenu(hMenu);
+
+            if (cmd >= ID_M_RECENT_BASE && cmd < ID_M_RECENT_BASE + static_cast<int>(std::min<size_t>(recent.size(), ID_M_RECENT_MAX))) {
+                const auto& entry = recent[cmd - ID_M_RECENT_BASE];
+                StartMarket(entry.symbol, entry.conId);
+            }
+            return 0;
+        }
     }
     if (msg == WM_NCDESTROY) {
         if (HANDLE hIcon = RemoveProp(hButton, "hIcon"))

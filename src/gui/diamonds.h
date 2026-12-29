@@ -1497,6 +1497,15 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
         int conId = Diamonds_TitleHitTest(pt);
         if (conId > 0) {
+            std::string sym;
+            for (const auto& ev : diamondsState.diamondsTitleEvents) {
+                if (ev.conId == conId && !ev.symbol.empty()) { sym = ev.symbol; break; }
+            }
+            if (sym.empty()) {
+                auto it = diamondsState.dataCache.find(conId);
+                if (it != diamondsState.dataCache.end()) sym = it->second.symbol;
+            }
+            if (!sym.empty()) Settings_Market_AddRecent(sym, conId);
             api().updateDisplayGroup(conId);
             return 0;
         }
@@ -1633,6 +1642,10 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             if ((nmlv->uChanged & LVIF_STATE) && (nmlv->uNewState & LVIS_SELECTED) &&
                 nmlv->iItem >= 0 && nmlv->iItem < (int)diamondsState.displayOrder.size()) {
                 int conId = diamondsState.displayOrder[nmlv->iItem];
+                auto cacheIt = diamondsState.dataCache.find(conId);
+                if (cacheIt != diamondsState.dataCache.end() && !cacheIt->second.symbol.empty()) {
+                    Settings_Market_AddRecent(cacheIt->second.symbol, conId);
+                }
                 api().updateDisplayGroup(conId);
                 ListView_SetItemState(hdr->hwndFrom, nmlv->iItem, 0, LVIS_SELECTED);
             }

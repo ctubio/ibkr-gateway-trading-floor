@@ -51,6 +51,7 @@ static unique_hpen hBorderPen;
 static HWND hDebugEdit = NULL;
 
 static std::mutex alertsRegistryMutex; // synchronizes HTTP POST /alerts and UI alert edits
+static std::mutex recentMarketsRegistryMutex; // synchronizes displayGroupUpdated (core thread) and StartMarket/menu (UI thread)
 static std::mutex debugBufferMutex;                 // guards debugBuffer below
 static std::deque<std::string> debugBuffer;          // stores messages when window is closed
 void FlushDebugBuffer();
@@ -355,6 +356,69 @@ void Settings_SaveMarket(const std::vector<std::string>& sessions) {
         combined += sessions[i];
     }
     RegSetString(SETTINGS_CLASS_NAME, "OpenWindows_Market", combined);
+}
+
+// ── Recent Market instruments (last 10, unique, most recent first) ───────────
+// Stored under SETTINGS_CLASS_NAME as "RecentMarkets" using '|' between
+// "conId.SYMBOL" entries so symbols containing spaces or dots survive intact.
+constexpr size_t MAX_RECENT_MARKETS = 10;
+
+struct RecentMarketEntry {
+    int conId = 0;
+    std::string symbol;
+};
+
+static std::vector<RecentMarketEntry> Settings_Market_ParseRecent(const std::string& raw) {
+    std::vector<RecentMarketEntry> result;
+    size_t start = 0;
+    while (start < raw.size() && result.size() < MAX_RECENT_MARKETS) {
+        size_t end = raw.find('|', start);
+        if (end == std::string::npos) end = raw.size();
+        std::string token = raw.substr(start, end - start);
+        auto dot = token.find('.');
+        if (dot != std::string::npos) {
+            int conId = 0;
+            std::string idPart = token.substr(0, dot);
+            auto [ptr, ec] = std::from_chars(idPart.data(), idPart.data() + idPart.size(), conId);
+            if (ec == std::errc{} && ptr == idPart.data() + idPart.size() && conId > 0) {
+                std::string sym = token.substr(dot + 1);
+                if (!sym.empty()) {
+                    bool dup = std::any_of(result.begin(), result.end(), [&](const RecentMarketEntry& e) {
+                        return e.conId == conId || _stricmp(e.symbol.c_str(), sym.c_str()) == 0;
+                    });
+                    if (!dup) result.push_back({ conId, std::move(sym) });
+                }
+            }
+        }
+        start = end + 1;
+    }
+    return result;
+}
+
+std::vector<RecentMarketEntry> Settings_Market_GetRecent() {
+    std::lock_guard<std::mutex> lock(recentMarketsRegistryMutex);
+    return Settings_Market_ParseRecent(RegGetString(SETTINGS_CLASS_NAME, "RecentMarkets", ""));
+}
+
+void Settings_Market_AddRecent(const std::string& symbol, int conId) {
+    if (symbol.empty() || conId <= 0) return;
+
+    std::lock_guard<std::mutex> lock(recentMarketsRegistryMutex);
+    auto list = Settings_Market_ParseRecent(RegGetString(SETTINGS_CLASS_NAME, "RecentMarkets", ""));
+
+    // Deduplicate by conId or symbol (case-insensitive) and move to front.
+    std::erase_if(list, [&](const RecentMarketEntry& e) {
+        return e.conId == conId || _stricmp(e.symbol.c_str(), symbol.c_str()) == 0;
+    });
+    list.insert(list.begin(), RecentMarketEntry{ conId, symbol });
+    if (list.size() > MAX_RECENT_MARKETS) list.resize(MAX_RECENT_MARKETS);
+
+    std::string combined;
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (i > 0) combined += '|';
+        combined += std::to_string(list[i].conId) + "." + list[i].symbol;
+    }
+    RegSetString(SETTINGS_CLASS_NAME, "RecentMarkets", combined);
 }
 
 // ─── Decimal helpers (stored as DWORD scaled by 10000, i.e. 4 decimal places) ────
