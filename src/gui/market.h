@@ -660,6 +660,19 @@ static void Market_Layout(HWND hWnd, TsState* state, bool layoutOrderControls = 
 // price / qty / stop-distance edit fields plus account NetLiquidation.
 // hOrderStopPrice holds a price distance from entry (not an absolute stop price),
 // matching how it is already fed into api().submitOrder() as stopPrice.
+static std::optional<int> Market_CalcOptQty(const TsState* state, double price, double stopDist) {
+    if (!state || state->l1Info.last <= 0.0) return std::nullopt;
+    if (price <= 0.0) {
+        stopDist = state->orderSide == "BUY" ? state->l1Info.last - stopDist : stopDist - state->l1Info.last;
+    }
+    if (stopDist <= 0.0 || !std::isfinite(stopDist) || NetLiquidation <= 0.0 || riskGateway <= 0.0)
+        return std::nullopt;
+    double rawOptQty = (NetLiquidation * riskGateway / 100.0) / stopDist;
+    if (!std::isfinite(rawOptQty)) return std::nullopt;
+    double clamped = std::clamp(rawOptQty, 0.0, 1e9);
+    return static_cast<int>(clamped);
+}
+
 static void Market_UpdateOrderRiskLabel(TsState* state) {
     if (!state || !state->hTotalLabel || !state->hTotalQtyLabel || state->l1Info.last <= 0.0) return;
 
@@ -724,16 +737,9 @@ static void Market_UpdateOrderRiskLabel(TsState* state) {
     // Position size at target risk, bottom-left of Qty input
     std::string optQtyText = "--";
     COLORREF optQtyColor = COINS_CLR_GRAY;
-    {
-        if (stopDist > 0.0 && std::isfinite(stopDist) && NetLiquidation > 0.0) {
-            double rawOptQty = (NetLiquidation * riskGateway / 100.0) / stopDist;
-            if (std::isfinite(rawOptQty)) {
-                double clamped = std::clamp(rawOptQty, -1e9, 1e9);
-                int optQty = static_cast<int>(clamped);
-                optQtyText = std::format("{}", optQty);
-                optQtyColor = qty > optQty ? COINS_CLR_RED : COINS_CLR_GRAY;
-            }
-        }
+    if (auto optQty = Market_CalcOptQty(state, price, stopDistOriginal)) {
+        optQtyText = std::format("{}", *optQty);
+        optQtyColor = qty > *optQty ? COINS_CLR_RED : COINS_CLR_GRAY;
     }
     bool optQtyColorChanged = state->optQtyColor != optQtyColor;
     state->optQtyColor = optQtyColor;
@@ -1028,7 +1034,7 @@ static LRESULT CALLBACK Market_EditSubclassProc(
 
         // ── Shift+ESC: cancel every order for this symbol ────────────────────
         // ── CTRL: toggle BUY/SELL order bar (falls through to default) ───────
-        if (wParam == VK_ESCAPE || wParam == VK_CONTROL || wParam == 'X' || wParam == 'E' || wParam == 'A' || wParam == 'N' || wParam == 'M' || wParam == 'S' || wParam == 'Z') { // intentionally intercepting on edit controls
+        if (wParam == VK_ESCAPE || wParam == VK_CONTROL || wParam == 'X' || wParam == 'E' || wParam == 'A' || wParam == 'N' || wParam == 'M' || wParam == 'S' || wParam == 'Z' || wParam == 'Q') { // intentionally intercepting on edit controls
             SendMessage(hMarket, WM_KEYDOWN, wParam, lParam);
             return 0;
         }
@@ -2401,6 +2407,27 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
                 Market_RedrawHintsFor(state, state->hOrderProfitPrice);
                 if (state->hOrderStopPrice)   InvalidateRect(state->hOrderStopPrice, NULL, TRUE);
                 if (state->hOrderProfitPrice) InvalidateRect(state->hOrderProfitPrice, NULL, TRUE);
+            }
+            return 0;
+        }
+        if (wParam == 'Q') {
+            if (state->orderBarVisible && state->hOrderQty) {
+                double price = EditNum(state->hOrderPrice);
+                const bool stopVisible = state->hOrderStopPrice && IsWindowVisible(state->hOrderStopPrice);
+                double stopDist = stopVisible ? EditNum(state->hOrderStopPrice)
+                                              : (state->isForex ? FX_DEFAULT_STOP : stopGateway);
+                double calcPrice = (stopVisible || price > 0.0) ? price : state->l1Info.last;
+                if (auto optQty = Market_CalcOptQty(state, calcPrice, stopDist); optQty && *optQty > 0) {
+                    int signedQty = (state->orderSide == "BUY" ? 1 : -1) * (*optQty);
+                    SetWindowTextA(state->hOrderQty, std::format("{:+}", signedQty).c_str());
+                    if (GetFocus() == state->hOrderQty) {
+                        int len = GetWindowTextLengthA(state->hOrderQty);
+                        SendMessageA(state->hOrderQty, EM_SETSEL, len, len);
+                    }
+                    Market_UpdateOrderRiskLabel(state);
+                    Market_RedrawHintsFor(state, state->hOrderQty);
+                    InvalidateRect(state->hOrderQty, NULL, TRUE);
+                }
             }
             return 0;
         }
