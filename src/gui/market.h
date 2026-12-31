@@ -2105,12 +2105,13 @@ static void Market_OnPnl(TsState* state) {
 static void Market_OnTicks(TsState* state, std::span<const Tick> ticks) {
     if (!state || ticks.empty()) return;
     const ULONGLONG now = GetTickCount64();
+    const double eps = (state->isForex ? FX_TICK : 0.01) * 0.25;
     bool anyL2Match = false;
     bool anyInserted = false;
     for (const Tick& tick : ticks) {
         if (tick.price > 0.0 && state->hL2List) {
             for (int i = 0; i < 12; ++i) {
-                if (state->l2Price[i] == tick.price) {
+                if (state->l2Price[i] > 0.0 && std::fabs(state->l2Price[i] - tick.price) <= eps) {
                     state->l2TickAt[i] = now;
                     anyL2Match = true;
                 }
@@ -2119,12 +2120,12 @@ static void Market_OnTicks(TsState* state, std::span<const Tick> ticks) {
 
         COLORREF side = ThemeText();
         if (state->l1Info.ask > 0 && state->l1Info.bid > 0 && state->l1Info.last > 0) {
-            if      (tick.price == state->l1Info.bid)  side = COINS_CLR_RED;
-            else if (tick.price == state->l1Info.ask)  side = COINS_CLR_GREEN;
-            else if (tick.price <  state->l1Info.bid)  side = COINS_CLR_RED_DARK;
-            else if (tick.price >  state->l1Info.ask)  side = COINS_CLR_GREEN_DARK;
-            else if (tick.price <  state->l1Info.last) side = COINS_CLR_RED_DARK2;
-            else if (tick.price >  state->l1Info.last) side = COINS_CLR_GREEN_DARK2;
+            if      (std::fabs(tick.price - state->l1Info.bid) <= eps) side = COINS_CLR_RED;
+            else if (std::fabs(tick.price - state->l1Info.ask) <= eps) side = COINS_CLR_GREEN;
+            else if (tick.price <  state->l1Info.bid - eps)            side = COINS_CLR_RED_DARK;
+            else if (tick.price >  state->l1Info.ask + eps)            side = COINS_CLR_GREEN_DARK;
+            else if (tick.price <  state->l1Info.last - eps)           side = COINS_CLR_RED_DARK2;
+            else if (tick.price >  state->l1Info.last + eps)           side = COINS_CLR_GREEN_DARK2;
         }
         state->lastTimeSec = TimeToSeconds(tick.time);
         std::string timeStr = tick.time.substr(0, 5);
