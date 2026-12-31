@@ -168,10 +168,32 @@ static void Market_PaintCaption(HWND hWnd, HDC hdcWin, TsState* state) {
         };
 
         // ── Left: "SYMBOL SHARES @ AVGPRICE" ─────────────────────────────────
-        std::wstring title = StringToWide(state->titlebar.empty() ? state->symbol : state->titlebar);
-        int titleW   = textWidth(title);
-        int titleEnd = std::min(x + titleW, maxX);
-        if (titleEnd > x) drawText(title, themeText, x, titleEnd, DT_END_ELLIPSIS);
+        COLORREF symColor = themeText;
+        if (L1.last > 0.0 && L1.vwap > 0.0) {
+            if (L1.last >= L1.vwap) symColor = COINS_CLR_GREEN;
+            else if (L1.last < L1.vwap) symColor = COINS_CLR_RED;
+        }
+
+        const std::string& fullTitle = state->titlebar.empty() ? state->symbol : state->titlebar;
+        const bool hasSymPrefix = !state->symbol.empty() && fullTitle.rfind(state->symbol, 0) == 0;
+        if (hasSymPrefix) {
+            std::wstring symW = StringToWide(state->symbol);
+            int symWpx = textWidth(symW);
+            int symEnd = std::min(x + symWpx, maxX);
+            if (symEnd > x) drawText(symW, symColor, x, symEnd, DT_END_ELLIPSIS);
+
+            if (fullTitle.size() > state->symbol.size() && symEnd < maxX) {
+                std::wstring restW = StringToWide(fullTitle.substr(state->symbol.size()));
+                int restWpx = textWidth(restW);
+                int restEnd = std::min(symEnd + restWpx, maxX);
+                if (restEnd > symEnd) drawText(restW, themeText, symEnd, restEnd, DT_END_ELLIPSIS);
+            }
+        } else {
+            std::wstring title = StringToWide(fullTitle);
+            int titleW   = textWidth(title);
+            int titleEnd = std::min(x + titleW, maxX);
+            if (titleEnd > x) drawText(title, symColor, x, titleEnd, DT_END_ELLIPSIS);
+        }
 
         // ── Right: chg | vwap diff | 5m volume (volume is the rightmost) ─────
         double chg = L1.change();
