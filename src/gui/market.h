@@ -90,6 +90,37 @@ void StartMarket(const std::string& symbol = "", int conId = 0) {
 
 void StartForexMarket() { StartMarket(FX_SYMBOL, FX_CONID); }
 
+static bool Market_ShowRecentMenu(HWND hOwner, RecentMarketEntry& outEntry) {
+    if (!hOwner || lockHotkeys) return false;
+
+    const auto recent = Settings_Market_GetRecent();
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return false;
+
+    const size_t count = std::min<size_t>(recent.size(), MAX_RECENT_MARKETS);
+    if (count == 0) {
+        AppendMenuA(hMenu, MF_STRING | MF_GRAYED, 0, "(No recent instruments)");
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            AppendMenuA(hMenu, MF_STRING, static_cast<UINT>(i + 1), recent[i].symbol.c_str());
+        }
+    }
+
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(hOwner);
+    int cmd = TrackPopupMenu(hMenu,
+        TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+        pt.x, pt.y, 0, hOwner, NULL);
+    DestroyMenu(hMenu);
+
+    if (cmd >= 1 && static_cast<size_t>(cmd) <= count) {
+        outEntry = recent[static_cast<size_t>(cmd - 1)];
+        return true;
+    }
+    return false;
+}
+
 #define ID_MARKET_TIMESALES_LIST_F0001 6004
 #define ID_MARKET_TIMESALES_LIST_F0100 6005
 #define ID_MARKET_TIMESALES_LIST_F1000 6006
@@ -2321,6 +2352,41 @@ LRESULT CALLBACK WndProcMarket(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
         Market_Layout(hWnd, state);
         break;
     }
+    case WM_NCRBUTTONUP: {
+        if (state && wParam == HTCAPTION) {
+            POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            ScreenToClient(hWnd, &pt);
+            const UINT dpi = GetDpiForWindow(hWnd);
+            const int capH = Caption_H(hWnd);
+            RECT iconRc = Caption_IconRect(hWnd, capH);
+            const int pad = MulDiv(4, dpi, 96);
+            iconRc.left = std::max<LONG>(0, iconRc.left - pad);
+            iconRc.top = 0;
+            iconRc.right += pad;
+            iconRc.bottom = capH;
+            if (PtInRect(&iconRc, pt)) {
+                const std::string currentSymbol = state->symbol;
+                RecentMarketEntry entry;
+                if (Market_ShowRecentMenu(hWnd, entry)) {
+                    if (!IsWindow(hWnd) || entry.symbol == currentSymbol)
+                        return 0;
+
+                    for (const auto& [h, st] : marketStates) {
+                        if (st && st->symbol == entry.symbol) {
+                            StartMarket(entry.symbol, entry.conId);
+                            return 0;
+                        }
+                    }
+
+                    DestroyWindow(hWnd); // synchronous -- sets OpenedLast and saves this window's position
+                    StartMarket(entry.symbol, entry.conId);
+                }
+                return 0;
+            }
+        }
+        break;
+    }
+
     case WM_NCCALCSIZE:
     case WM_NCHITTEST:
     case WM_NCMOUSEMOVE:

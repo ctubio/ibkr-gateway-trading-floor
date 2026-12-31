@@ -79,6 +79,15 @@ static void Caption_UpdateMargins(HWND hWnd) {
     DwmExtendFrameIntoClientArea(hWnd, &margins);
 }
 
+static RECT Caption_IconRect(HWND hWnd, int height, int verticalOffset = 0) {
+    const UINT dpi = GetDpiForWindow(hWnd);
+    const int iconW = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+    const int iconH = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
+    const int iconX = 8;
+    const int iconY = verticalOffset + (height - verticalOffset - iconH) / 2;
+    return { iconX, iconY, iconX + iconW, iconY + iconH };
+}
+
 static void Caption_DrawIcon(HWND hWnd, HDC dc, void* bits, int width, int height,
                              int verticalOffset = 0) {
     if (!bits || width <= 0 || height <= 0) return;
@@ -86,16 +95,13 @@ static void Caption_DrawIcon(HWND hWnd, HDC dc, void* bits, int width, int heigh
     if (!icon) icon = (HICON)GetClassLongPtr(hWnd, GCLP_HICONSM);
     if (!icon) return;
 
-    const UINT dpi = GetDpiForWindow(hWnd);
-    const int iconW = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
-    const int iconH = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
-    const int iconX = 8;
-    const int iconY = verticalOffset + (height - verticalOffset - iconH) / 2;
-    DrawIconEx(dc, iconX, iconY, icon, iconW, iconH, 0, NULL, DI_NORMAL);
+    const RECT iconRc = Caption_IconRect(hWnd, height, verticalOffset);
+    DrawIconEx(dc, iconRc.left, iconRc.top, icon,
+               iconRc.right - iconRc.left, iconRc.bottom - iconRc.top, 0, NULL, DI_NORMAL);
 
     DWORD* pixels = (DWORD*)bits;
-    for (int y = std::max(0, iconY); y < std::min(height, iconY + iconH); ++y) {
-        for (int x = iconX; x < std::min(width, iconX + iconW); ++x) {
+    for (int y = std::max<int>(0, iconRc.top); y < std::min<int>(height, iconRc.bottom); ++y) {
+        for (int x = std::max<int>(0, iconRc.left); x < std::min<int>(width, iconRc.right); ++x) {
             DWORD& pixel = pixels[static_cast<size_t>(y) * width + x];
             if ((pixel >> 24) == 0 && (pixel & 0x00FFFFFF) != 0)
                 pixel |= 0xFF000000;
