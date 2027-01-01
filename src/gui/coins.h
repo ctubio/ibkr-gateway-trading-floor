@@ -45,8 +45,8 @@ struct QuickLink { const char* label; const char* url; };
 static const QuickLink quickLinks[] = {
     { "Today",    "https://www.investing.com/dividends-calendar" },
     { "List",     "https://stockanalysis.com/list/"              },
-    { "Scan",     "https://stockscan.io/all-stocks"              },
-    { "Data",     "https://www.benzinga.com/quote"               },
+    { "Scan",     "https://stockscan.io/top-stock-gainers-today" },
+    { "Data",     "https://www.benzinga.com/movers"              },
     { "WSB",      "https://www.reddit.com/r/wallstreetbets"      },
     { "Map",      "https://finviz.com/map.ashx?t=sec"            },
     { "Sector",   "https://www.bloomberg.com/markets/sectors"    },

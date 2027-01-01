@@ -95,6 +95,7 @@ struct DiamondRowCache {
     // within today's range (see WM_NOTIFY / NM_CUSTOMDRAW).
     double vwap = 0.0;
     double prevClose = 0.0;
+    double last = 0.0;
     bool halted = false;
     double bidSize = 0.0;  // for DCOL_SIZE multi-line display
     double askSize = 0.0;  // for DCOL_SIZE multi-line display
@@ -970,6 +971,7 @@ static void Diamonds_UpdateMarketCols(int conId, const TradingAPI::L1Book& t) {
     // Day high/low, used by the Last column's custom-draw color (see WM_NOTIFY/NM_CUSTOMDRAW).
     row.vwap = t.vwap;
     row.prevClose = t.prevClose;
+    row.last = t.last;
     row.halted = t.halted;
 
     double shares = row.sortValues[DCOL_POSITION];
@@ -994,7 +996,12 @@ static void Diamonds_UpdateMarketCols(int conId, const TradingAPI::L1Book& t) {
     }
 
     if (t.last <= 0.0) {
-        setNA(DCOL_LAST); setNA(DCOL_CHGPCT);
+        if (t.prevClose > 0.0) {
+            setCol(DCOL_LAST, t.prevClose, 2, true);
+        } else {
+            setNA(DCOL_LAST);
+        }
+        setNA(DCOL_CHGPCT);
         setNA(DCOL_CHG5MIN);
         setNA(DCOL_VWAP);
         return;
@@ -1929,21 +1936,21 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                                        cacheRow.bidSizeStr.c_str(), sizeColor);
                     }
                     if (cd->iSubItem == DCOL_LAST) {
-                        double last = cacheRow.sortValues[DCOL_LAST];
+                        double last = cacheRow.last;
                         double vwap = cacheRow.vwap;
 
-                        if (last > 0.0 && vwap > 0.0) {
-                            if (last >= vwap) cd->clrText = COINS_CLR_GREEN;
-                            else if (last < vwap) cd->clrText = COINS_CLR_RED;
+                        if (last > 0.0) {
+                            if (vwap > 0.0 && last >= vwap) cd->clrText = COINS_CLR_GREEN;
+                            else if (vwap > 0.0 && last < vwap) cd->clrText = COINS_CLR_RED;
                             else cd->clrText = ThemeText();
                         } else {
-                            cd->clrText = ThemeText();
+                            cd->clrText = COINS_CLR_GRAY;
                         }
                         SelectObject(cd->nmcd.hdc, hFont16pt.get());
                         return CDRF_NEWFONT;
                     }
                     if (cd->iSubItem == DCOL_BIDASK) {
-                        double last = cacheRow.sortValues[DCOL_LAST];
+                        double last = cacheRow.last;
                         double prevClose = cacheRow.prevClose;
                         COLORREF quoteColor = COINS_CLR_WHITE;
                         if (cacheRow.halted || last <= 0.0 || prevClose <= 0.0) {
@@ -1966,7 +1973,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         return CDRF_NEWFONT;
                     }
                     if (cd->iSubItem == DCOL_ALERT) {
-                        double last = cacheRow.sortValues[DCOL_LAST];
+                        double last = cacheRow.last;
                         COLORREF upColor = (last > 0 && cacheRow.upAlert > 0 && cacheRow.upAlert <= last) ? COINS_CLR_GREEN : COINS_CLR_GRAY;
                         COLORREF downColor = (last > 0 && cacheRow.downAlert > 0 && cacheRow.downAlert >= last) ? COINS_CLR_RED : COINS_CLR_GRAY;
                         return TwoLine(cd, cacheRow.upDisplayStr.c_str(), upColor,

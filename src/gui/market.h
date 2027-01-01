@@ -1667,7 +1667,7 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
     std::string bufD = FormatFixed(dPnL, 2, true);
     std::string bufU = FormatFixed(uPnL, 2, true);
 
-    std::string lastStr = Market_Fmt(L1.last, state->priceDec);
+    std::string lastStr = Market_Fmt(L1.last > 0.0 ? L1.last : L1.prevClose, state->priceDec);
     SIZE lastSz = {}, bufDSz = {}, bufUSz = {};
     SelectObject(hdc, hFont21ptbold.get());
     GetTextExtentPoint32A(hdc, lastStr.c_str(), (int)lastStr.size(), &lastSz);
@@ -1832,7 +1832,7 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
     if (lcX < LC_RIGHT) {
         // Draw large last price (vertically centred, full header height)
         SelectObject(hdc, hFont21ptbold.get());
-        SetTextColor(hdc, L1.halted ? COINS_CLR_GRAY : textColor);
+        SetTextColor(hdc, L1.halted || L1.last <= 0.0 ? COINS_CLR_GRAY : textColor);
         RECT lastRc = { lcX, 0, LC_RIGHT, HEADER_H - 7 };
         DrawTextA(hdc, lastStr.c_str(), -1, &lastRc, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
