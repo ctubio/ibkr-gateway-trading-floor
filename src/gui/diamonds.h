@@ -1908,7 +1908,7 @@ LRESULT CALLBACK WndProcDiamonds(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                         // explicit avoids any locale-specific atof surprises.
                         if      (val > 0.0) cd->clrText = COINS_CLR_GREEN;
                         else if (val < 0.0) cd->clrText = COINS_CLR_RED;
-                        else cd->clrText = ThemeText();
+                        else cd->clrText = cacheRow.last <= 0.0 ? COINS_CLR_GRAY : ThemeText();
                         if (cd->iSubItem == DCOL_CHG5MIN) {
                             SelectObject(cd->nmcd.hdc, hFont14pt.get());
                         } else {

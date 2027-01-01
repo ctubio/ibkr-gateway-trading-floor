@@ -1685,8 +1685,8 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
     state->sparkline.Draw(hdc, rc, (float)sparkW, HEADER_H - 2);
 
     // ── Color helpers ─────────────────────────────────────────────────────────
-    COLORREF lowColor = textColor;
-    COLORREF highColor = textColor;
+    COLORREF lowColor = COINS_CLR_GRAY;
+    COLORREF highColor = COINS_CLR_GRAY;
     if (L1.low > 0.0 && L1.high > 0.0 && L1.last > 0.0) {
         bool closerToLow = std::abs(L1.last - L1.low) <= std::abs(L1.high - L1.last);
         lowColor = closerToLow ? COINS_CLR_ORANGE : COINS_CLR_YELLOW;
@@ -1730,10 +1730,8 @@ static void Market_PaintHeader(HWND hWnd, TsState* state) {
     SelectObject(hdc, hFont11ptbold.get());
     
     // Determine Colors
-    COLORREF dPnlColor = (dPnL > 0.0) ? COINS_CLR_GREEN : (dPnL < 0.0 ? COINS_CLR_RED : textColor);
-    COLORREF uPnlColor = (uPnL > 0.0) ? COINS_CLR_GREEN : (uPnL < 0.0 ? COINS_CLR_RED : textColor);
-    
-    if (state->position == 0.0) { uPnlColor = textColor; }
+    COLORREF dPnlColor = (dPnL > 0.0) ? COINS_CLR_GREEN : (dPnL < 0.0 ? COINS_CLR_RED : (L1.last > 0.0 ? textColor : COINS_CLR_GRAY));
+    COLORREF uPnlColor = (uPnL > 0.0) ? COINS_CLR_GREEN : (uPnL < 0.0 ? COINS_CLR_RED : (L1.last > 0.0 ? textColor : COINS_CLR_GRAY));
 
     // Row 1: O  C  H  L
     struct StatItem { const char* label; std::string value; COLORREF color; const wchar_t* wIcon = nullptr; };
