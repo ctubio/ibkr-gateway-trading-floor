@@ -269,7 +269,7 @@ static void TickerTape_Render(HWND hWnd) {
 
         const float padX = static_cast<float>(TICKERTAPE_RESIZE_EDGE + 4);
         const float maxX = static_cast<float>(w) - padX;
-        const float segGap = 15.0f;
+        const float segGap = 10.0f;
 
         const COLORREF neutralText = lightBar ? RGB(28, 28, 36) : RGB(240, 240, 245);
         Gdiplus::SolidBrush shadowBrush(lightBar
