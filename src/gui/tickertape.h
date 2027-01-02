@@ -259,7 +259,7 @@ static void TickerTape_Render(HWND hWnd) {
 
         Gdiplus::FontFamily ff(L"Proxima Nova");
         const wchar_t* fontName = ff.IsAvailable() ? L"Proxima Nova" : L"Segoe UI";
-        const float fontSize = std::clamp(static_cast<float>(h) * 0.44f, 16.0f, 22.0f);
+        const float fontSize = std::clamp(static_cast<float>(h) * 0.36f, 13.0f, 18.0f);
         Gdiplus::Font font(fontName, fontSize, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
 
         Gdiplus::StringFormat fmt;
@@ -269,7 +269,7 @@ static void TickerTape_Render(HWND hWnd) {
 
         const float padX = static_cast<float>(TICKERTAPE_RESIZE_EDGE + 4);
         const float maxX = static_cast<float>(w) - padX;
-        const float segGap = 18.0f;
+        const float segGap = 15.0f;
 
         const COLORREF neutralText = lightBar ? RGB(28, 28, 36) : RGB(240, 240, 245);
         Gdiplus::SolidBrush shadowBrush(lightBar
