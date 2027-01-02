@@ -573,8 +573,8 @@ static void Coins_Render(HWND hWnd) {
 
     Column cols[7] = {
         {
-            { toW(coinsState.clockPhase), L"", neutralText, true, false },
-            { toW(coinsState.clockLeft), L"", resolveNeutral(coinsState.clockColor), true, false },
+            { toW(coinsState.clockPhase), L"", coinsState.clockColor, true, false },
+            { toW(coinsState.clockLeft), L"", coinsState.clockColor, true, false },
             72.0f
         },
         {
