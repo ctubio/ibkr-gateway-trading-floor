@@ -395,6 +395,13 @@ void SetWindowTaskbarId(HWND hWnd, const wchar_t* id) {
 }
 
 
+static HWND CreateHiddenTaskbarOwner() {
+    return CreateWindowExA(
+        0, "STATIC", "", WS_POPUP,
+        0, 0, 0, 0,
+        NULL, NULL, GetModuleHandle(NULL), NULL);
+}
+
 HWND StartGenericWindow(const char* className, const char* title, const wchar_t* taskbarId, int defaultW, int defaultH, HINSTANCE hInst = NULL, const std::string& windowKey = "", LPVOID lpParam = NULL) {
     bool allowIsolatedInstances = (strcmp(className, ALERT_NOTIFY_CLASS_NAME) == 0);
     bool allowInstancesBySymbol = !windowKey.empty() && windowKey != className;
@@ -433,6 +440,7 @@ HWND StartGenericWindow(const char* className, const char* title, const wchar_t*
     LoadWinPosition(allowInstancesBySymbol ? windowKey.c_str() : className, x, y, w, h);
 
     HWND hWndParent = NULL;
+    HWND hHiddenOwner = NULL;
     DWORD dwStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
     if (hInst) { // coins window
         hWnd = CreateWindow(className, title, dwStyle, x, y, w, h, NULL, NULL, hInst, lpParam);
@@ -443,6 +451,16 @@ HWND StartGenericWindow(const char* className, const char* title, const wchar_t*
          || strcmp(className, DIAMONDS_CLASS_NAME)  == 0
         ) {
             dwStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        }
+        if (strcmp(className, ORDERS_CLASS_NAME)    == 0
+         || strcmp(className, DIAMONDS_CLASS_NAME)  == 0
+         || strcmp(className, MARKET_CLASS_NAME)    == 0
+        ) {
+            hHiddenOwner = CreateHiddenTaskbarOwner();
+            if (hHiddenOwner) {
+                dwExStyle = 0;
+                hWndParent = hHiddenOwner;
+            }
         }
         if (strcmp(className, DEBUGLOG_CLASS_NAME) == 0) {
             dwExStyle = WS_EX_TOPMOST;
@@ -465,8 +483,20 @@ HWND StartGenericWindow(const char* className, const char* title, const wchar_t*
             dwStyle   = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
             hWndParent = FindWindowA(COINS_CLASS_NAME, NULL);
         }
+        if (strcmp(className, SETTINGS_CLASS_NAME) == 0) {
+            dwExStyle = WS_EX_DLGMODALFRAME | WS_EX_TOPMOST;
+            dwStyle   = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+            hHiddenOwner = CreateHiddenTaskbarOwner();
+            hWndParent = hHiddenOwner;
+        }
 
         hWnd = CreateWindowExA(dwExStyle, className, title, dwStyle, x, y, w, h, hWndParent, NULL, GetModuleHandle(NULL), lpParam);
+        if (hHiddenOwner) {
+            if (hWnd)
+                SetPropA(hWnd, "HiddenTaskbarOwner", (HANDLE)hHiddenOwner);
+            else
+                DestroyWindow(hHiddenOwner);
+        }
     }
 
     if (hWnd && !hWndParent)
@@ -946,6 +976,11 @@ LRESULT HandleCommonMessages(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
         case WM_DESTROY: {
             KillTimer(hWnd, TIMER_SAVE_WINPOS);
             std::string className = SaveWinPosition(hWnd);
+
+            if (HWND hOwner = (HWND)RemovePropA(hWnd, "HiddenTaskbarOwner")) {
+                if (IsWindow(hOwner))
+                    PostMessageA(hOwner, WM_CLOSE, 0, 0);
+            }
 
             if (className != COINS_CLASS_NAME && !appShuttingDown) {
                 Session_RemoveWindow(hWnd);

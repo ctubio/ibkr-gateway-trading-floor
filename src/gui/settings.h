@@ -4,7 +4,7 @@ static const int WindowSettingsWidth = 543;
 void Diamonds_RefreshImbalanceTitle();
 void TickerTape_SetVisible(bool show);
 
-static const int WindowSettingsHeight = 530;
+static const int WindowSettingsHeight = 510;
 
 void StartSettings() { StartGenericWindow(SETTINGS_CLASS_NAME, "Settings", L"TWSAPIClientTradingFloor.Settings", WindowSettingsWidth, WindowSettingsHeight); }
 

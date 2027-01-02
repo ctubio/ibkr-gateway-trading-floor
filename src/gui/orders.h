@@ -733,6 +733,14 @@ LRESULT CALLBACK WndProcOrders(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
             return 0;
         }
         
+        case WM_SYSCOMMAND: {
+            if ((wParam & 0xFFF0) == SC_MINIMIZE) {
+                ShowWindow(hWnd, SW_HIDE);
+                return 0;
+            }
+            break;
+        }
+
         case WM_SIZE: {
             Orders_LayoutPanel(hWnd, s_editState.panelVisible);
             break;

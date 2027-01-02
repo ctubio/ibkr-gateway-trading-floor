@@ -1586,6 +1586,42 @@ static std::vector<CoinsOpenMarketItem> Coins_CollectOpenMarkets() {
     return openMarkets;
 }
 
+static void Coins_ShowOpenMarketsMenu(HWND hWnd) {
+    if (lockHotkeys) return;
+
+    const auto openMarkets = Coins_CollectOpenMarkets();
+    if (openMarkets.empty()) return;
+
+    POINT pt;
+    GetCursorPos(&pt);
+
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return;
+    for (size_t i = 0; i < openMarkets.size(); ++i) {
+        AppendMenuA(hMenu, MF_STRING, static_cast<UINT_PTR>(i) + 1, openMarkets[i].symbol.c_str());
+    }
+
+    SetForegroundWindow(hWnd);
+    int cmd = TrackPopupMenu(hMenu,
+        TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+        pt.x, pt.y, 0, hWnd, NULL);
+    DestroyMenu(hMenu);
+
+    if (cmd >= 1 && static_cast<size_t>(cmd - 1) < openMarkets.size()) {
+        HWND target = openMarkets[cmd - 1].hWnd;
+        if (target && IsWindow(target)) {
+            if (IsIconic(target)) {
+                ShowWindow(target, SW_RESTORE);
+            } else {
+                ShowWindow(target, SW_SHOW);
+            }
+            SetForegroundWindow(target);
+            SetActiveWindow(target);
+            SetFocus(target);
+        }
+    }
+}
+
 static void Coins_OnConnectionChanged(HWND hWnd) {
     if (!api().isMarketDataConnected() || !api().isTradingConnected()) {
         coinsState.netLiqBase = {};
@@ -1821,6 +1857,10 @@ LRESULT CALLBACK WndProcCoins(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             int btn = Coins_HitTestButton(hWnd, pt);
             if (btn >= 0 && coinsState.buttons[btn].id == ID_MB_EXCHANGE) {
                 StartForexMarket();
+                return 0;
+            }
+            if (btn >= 0 && coinsState.buttons[btn].id == ID_MB_MARKET) {
+                Coins_ShowOpenMarketsMenu(hWnd);
                 return 0;
             }
             Coins_ShowQuickLinksMenu(hWnd);
