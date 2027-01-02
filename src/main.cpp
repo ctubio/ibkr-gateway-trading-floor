@@ -15,6 +15,7 @@
 #include "gui/diamonds.h"
 #include "gui/orders.h"
 #include "gui/coins.h"
+#include "gui/tickertape.h"
 
 static BOOL CALLBACK DestroyApplicationWindow(HWND hWnd, LPARAM) {
     if (hWnd != hScreenFlashOverlay)
@@ -40,6 +41,7 @@ static const struct WindowClassInfo {
     { WndProcDebugLog,           DEBUGLOG_CLASS_NAME,             108, true  },
     { WndProcLock,               LOCK_CLASS_NAME,                 110, true  },
     { WndProcScreenFlashOverlay, SCREEN_FLASH_OVERLAY_CLASS_NAME, 102, true  },
+    { WndProcTickerTape,         TICKERTAPE_CLASS_NAME,           104, true  },
 };
 
 class RegisterWindowRAII {
@@ -70,6 +72,9 @@ public:
         StartCoins(hInst_);
 
         Session_RestoreWindows(StartDiamonds, StartSettings, StartMarket, StartOrders, StartDebugLog);
+
+        if (tickerTape)
+            TickerTape_SetVisible(true);
     } catch (...) {
         EnumThreadWindows(GetCurrentThreadId(), DestroyApplicationWindow, 0);
         UiDispatcher::instance().shutdown();

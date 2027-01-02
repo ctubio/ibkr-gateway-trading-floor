@@ -337,7 +337,9 @@ void Diamonds_RefreshImbalanceTitle() {
     Diamonds_UpdateEventTitle(hWnd, &imbalances);
 }
 
-void Diamonds_AddTitleEvent(const std::string& symbol, int conId, COLORREF color, const std::string& price) {
+void TickerTape_AddEvent(const std::string& symbol, int conId, COLORREF color, const std::string& price);
+
+void Diamonds_AddTitleAlert(const std::string& symbol, int conId, COLORREF color, const std::string& price) {
     std::string displayPrice = price;
     if (displayPrice.size() >= 3 && displayPrice.compare(displayPrice.size() - 3, 3, ".00") == 0)
         displayPrice.erase(displayPrice.size() - 3);
@@ -348,6 +350,10 @@ void Diamonds_AddTitleEvent(const std::string& symbol, int conId, COLORREF color
     HWND hWnd = diamondsState.window;
     if (hWnd && IsWindow(hWnd))
         Diamonds_UpdateEventTitle(hWnd);
+}
+
+void Diamonds_AddTitleEvent(const std::string& symbol, int conId, COLORREF color, const std::string& price) {
+    TickerTape_AddEvent(symbol, conId, color, price);
 }
 
 static void Diamonds_RefreshAlertCache() {

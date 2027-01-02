@@ -2,6 +2,7 @@
 
 static const int WindowSettingsWidth = 543;
 void Diamonds_RefreshImbalanceTitle();
+void TickerTape_SetVisible(bool show);
 
 static const int WindowSettingsHeight = 530;
 
@@ -35,6 +36,7 @@ void StartDebugLog() { StartGenericWindow(DEBUGLOG_CLASS_NAME, "Debug Log", L"TW
 #define ID_SETTINGS_OPENCLAW_HOST      4024
 #define ID_SETTINGS_OPENCLAW_HOOK      4025
 #define ID_SETTINGS_MIN_IMBALANCE      4026
+#define ID_SETTINGS_TICKER_TAPE        4027
 
 static void UpdateDarkModeSettingCheckbox(bool checked) {
     HWND hSettings = FindWindowA(SETTINGS_CLASS_NAME, NULL);
@@ -152,8 +154,9 @@ static const SettingDescriptor settings[] = {
     {"Gateway_KillOnExit", SettingType::Boolean, false,                   "Kill on exit", ID_SETTINGS_KILL_GATEWAY, &killGatewayOnExit, SettingsArea::Gateway, 44, 0, 0},
     {"PlaySounds",         SettingType::Boolean, false,                   "Play notification sounds", ID_SETTINGS_PLAY_SOUNDS, &playSounds, SettingsArea::Audio, 18, 0, 0},
     {"DarkMode",           SettingType::Boolean, false,                   "Dark mode", ID_SETTINGS_DARK_MODE, &darkMode, SettingsArea::Display, 18, 0, 0},
-    {"FullScreenAlerts",   SettingType::Boolean, false,                   "Full screen alerts", ID_SETTINGS_FULL_SCREEN_ALERTS, &fullScreenAlerts, SettingsArea::Display, 44, 0, 0},
-    {"CalcNetLiquidation", SettingType::Boolean, false,                   "Calculate net liquidation", ID_SETTINGS_CALC_NETLIQ, &calcNetLiquidation, SettingsArea::Display, 70, 0, 0},
+    {"TickerTape",         SettingType::Boolean, false,                   "Ticker tape", ID_SETTINGS_TICKER_TAPE, &tickerTape, SettingsArea::Display, 42, 0, 0},
+    {"FullScreenAlerts",   SettingType::Boolean, false,                   "Full screen alerts", ID_SETTINGS_FULL_SCREEN_ALERTS, &fullScreenAlerts, SettingsArea::Display, 66, 0, 0},
+    {"CalcNetLiquidation", SettingType::Boolean, false,                   "Calculate net liquidation", ID_SETTINGS_CALC_NETLIQ, &calcNetLiquidation, SettingsArea::Display, 90, 0, 0},
     {"ClientId",           SettingType::Integer, 0,                       "Client ID:", ID_SETTINGS_CLIENT_ID, &clientIdGateway, SettingsArea::Gateway, 218, 80, 0},
     {"GroupId",            SettingType::Integer, 4,                       "Group ID:", ID_SETTINGS_GROUP_ID, &groupIdGateway, SettingsArea::Gateway, 248, 80, 0},
     {"OrderQty",           SettingType::Integer, 20,                      "Quantity:", ID_SETTINGS_QTY_VALUE, &qtyGateway, SettingsArea::Trading, 20, 80, 0},
@@ -162,8 +165,8 @@ static const SettingDescriptor settings[] = {
     {"RiskPct",            SettingType::Decimal, 1.0,                     "Risk %:", ID_SETTINGS_RISK_VALUE, &riskGateway, SettingsArea::Trading, 119, 80, 0},
     {"Safety",             SettingType::Decimal, 2.0,                     "Safety:", ID_SETTINGS_SAFETY_VALUE, &safetyGateway, SettingsArea::Trading, 152, 80, 0},
     {"IPAddress",          SettingType::String, std::string("127.0.0.1"), "Address:", ID_SETTINGS_ADDRESS, &addressGateway, SettingsArea::Gateway, 128, 147, 0},
-    {"MinImbalance",       SettingType::Integer, 1000000,                 "Imbalance:", ID_SETTINGS_MIN_IMBALANCE, &minImbalanceGateway, SettingsArea::Display, 100, 80, 0},
-    {"Lock",               SettingType::String, std::string(),            "Lock:", ID_SETTINGS_LOCK, &lockScreen, SettingsArea::Display, 130, 147, ES_PASSWORD},
+    {"MinImbalance",       SettingType::Integer, 1000000,                 "Imbalance:", ID_SETTINGS_MIN_IMBALANCE, &minImbalanceGateway, SettingsArea::Display, 120, 80, 0},
+    {"Lock",               SettingType::String, std::string(),            "Lock:", ID_SETTINGS_LOCK, &lockScreen, SettingsArea::Display, 150, 147, ES_PASSWORD},
     {"OpenClawHost",       SettingType::String, std::string(),            "Host:", ID_SETTINGS_OPENCLAW_HOST, &openclawHost, SettingsArea::OpenClaw, 20, 147, 0},
 };
 
@@ -422,11 +425,11 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
             y += 152 + 40;
             
             // ── Display ──────────────────────────────────────────────────────
-            GroupBox(hWnd, "Display:", col2_x, y, w, 14 + (30 * 5));
+            GroupBox(hWnd, "Display:", col2_x, y, w, 184);
 
             CreateSettingsControls(SettingsArea::Display, col2_x, y);
 
-            y += 174;
+            y += 194;
 
             // ── System Tools ─────────────────────────────────────────── (column 2)
             GroupBox(hWnd, "Configuration:", col2_x, y, w, 78);
@@ -461,6 +464,8 @@ LRESULT CALLBACK WndProcSettings(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
                     InvalidateRect(hWnd, NULL, TRUE);
                     RedrawWindow(hWnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
                 }
+                if (setting->id == ID_SETTINGS_TICKER_TAPE)
+                    TickerTape_SetVisible(tickerTape);
                 if (setting->id == ID_SETTINGS_CALC_NETLIQ)
                     api().model().markDirty(Topic::Account);
             }

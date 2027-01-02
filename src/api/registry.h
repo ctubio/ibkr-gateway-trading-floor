@@ -14,6 +14,7 @@ constexpr size_t ALERT_COMMENT_MAX_BYTES = 400;
 #define LM_TEXT      GetSysColor(COLOR_WINDOWTEXT)
 
 static bool darkMode           = false;
+static bool tickerTape         = false;
 static bool calcNetLiquidation = false;
 static bool appShuttingDown    = false;
 static bool playSounds         = false;
@@ -782,6 +783,12 @@ BOOL CALLBACK EnumChildProcForEdits(HWND hwnd, LPARAM lParam) {
 }
 
 void ApplyDarkMode(HWND hWnd) {
+    char className[64] = {};
+    if (GetClassNameA(hWnd, className, sizeof(className)) > 0 &&
+        (strcmp(className, TICKERTAPE_CLASS_NAME) == 0 ||
+         strcmp(className, COINS_CLASS_NAME) == 0))
+        return;
+
     BOOL dark = darkMode ? TRUE : FALSE;
     DwmSetWindowAttribute(hWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 

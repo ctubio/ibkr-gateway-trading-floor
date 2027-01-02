@@ -154,6 +154,7 @@ inline constexpr const char* ALERTS_EDITOR_CLASS_NAME        = "AlertEditor";
 inline constexpr const char* ALERT_NOTIFY_CLASS_NAME         = "AlertNotification";
 inline constexpr const char* LOCK_CLASS_NAME                 = "Lock";
 inline constexpr const char* SCREEN_FLASH_OVERLAY_CLASS_NAME = "ScreenFlashOverlay";
+inline constexpr const char* TICKERTAPE_CLASS_NAME           = "TickerTape";
 inline constexpr const char* NEWS_CACHE_SUBKEY               = "News";
 
 // EUR.USD spot FX contract on IDEALPRO.
